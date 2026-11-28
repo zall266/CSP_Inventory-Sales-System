@@ -151,7 +151,7 @@ The session is the only identity source. The router overwrites `payload.actorUse
 | `settings.view` | self only | own role | own role only | included | full settings | omitted |
 | Owner / Admin | full snapshot | full | full | included | full | included |
 
-The same filter is applied to every identity snapshot response (`identity.get`, `identity.bootstrap`, `users.create` / `update`, `roles.create` / `update` / `setStatus` / `savePermissions` / `updateMatrix`, and `settings.update`), including no-change returns. Router authorization is not enough: a caller with `settings.edit` and no `settings.view` must not receive bank details or other users in the mutation response.
+The same filter is applied to every identity snapshot response (`identity.get`, `identity.bootstrap`, `users.create` / `update`, `roles.create` / `update` / `setStatus` / `savePermissions` / `updateMatrix`, and `settings.update`), including no-change returns. Router authorization is not enough: a caller with `settings.edit` and no `settings.view` must not receive bank details or other users in the mutation response. A missing, blank, inactive, or unknown `actorUserId` on an initialized snapshot is `FORBIDDEN`; it never returns the raw snapshot. An empty uninitialized snapshot (no users, roles, or settings) may still be returned without an actor.
 
 `settings.get` still requires `settings.view` and redacts `roleMatrix` unless the caller also has `roles.view` or `roles.permissions.manage`. `users.list` still requires `users.view` and returns only the user rows the caller may see.
 

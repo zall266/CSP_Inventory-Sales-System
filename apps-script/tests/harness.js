@@ -412,8 +412,23 @@ export function attachAuthServices(backend, options = {}) {
   return backend
 }
 
+function seedActorUserId(payload, backend) {
+  const users = Array.isArray(payload.users) ? payload.users : []
+  const preferred = payload.actorUserId || backend.defaultActorId
+  if (preferred && users.some((user) => user.id === preferred && user.status !== 'inactive')) {
+    return preferred
+  }
+  const owner = users.find((user) => (
+    user.status !== 'inactive' && (user.roleId === 'role-owner' || user.role === 'owner')
+  ))
+  if (owner) return owner.id
+  const active = users.find((user) => user.status !== 'inactive')
+  return active ? active.id : preferred
+}
+
 export function seedIdentity(backend, payload) {
   const next = JSON.parse(JSON.stringify(payload || {}))
+  next.actorUserId = seedActorUserId(next, backend)
   const result = backend.identity.dispatch({
     v: 1,
     requestId: 'identity.bootstrap',

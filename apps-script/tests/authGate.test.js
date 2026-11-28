@@ -117,6 +117,23 @@ function call(backend, action, payload, extra = {}) {
   return backend.context.handleRequest(request(action, payload, next), backend)
 }
 
+function serviceIdentity(backend, action, payload = {}) {
+  try {
+    return backend.identity.dispatch({
+      v: 1,
+      requestId: action,
+      action,
+      payload,
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      error: { code: error.code, message: error.message },
+      data: error.data,
+    }
+  }
+}
+
 function grantOnly(backend, roleId, keys) {
   const allowed = new Set(keys)
   const header = backend.spreadsheet.store.RolePermissions[0]
@@ -372,6 +389,51 @@ test('identity.get redacts users, roles, and bank details by permission', () => 
   assert.equal(rolesOnly.data.settings.bankName, '')
   assert.equal(rolesOnly.data.settings.bankAccount, '')
   assert.equal(call(backend, 'settings.get', {}, { asUser: 'u-roles-only' }).error.code, 'FORBIDDEN')
+})
+
+test('missing actorUserId cannot expose an initialized identity snapshot', () => {
+  const uninitialized = app()
+  uninitialized.foundation.initialize()
+  const empty = serviceIdentity(uninitialized, 'identity.get', {})
+  assert.equal(empty.ok, true, empty.error && empty.error.message)
+  assert.equal(empty.data.empty, true)
+  assert.equal(empty.data.settings, null)
+
+  const backend = ready()
+  for (const payload of [{}, { actorUserId: '' }, { actorUserId: '   ' }, { actorUserId: 'nobody' }]) {
+    const leaked = serviceIdentity(backend, 'identity.get', payload)
+    assert.equal(leaked.ok, false, JSON.stringify(payload))
+    assert.equal(leaked.error.code, 'FORBIDDEN', JSON.stringify(payload))
+    assert.equal(leaked.data, undefined)
+  }
+  const inactive = serviceIdentity(backend, 'identity.get', { actorUserId: 'u-inactive' })
+  assert.equal(inactive.error.code, 'FORBIDDEN')
+  assert.equal(inactive.data, undefined)
+
+  const staff = call(backend, 'identity.get', {}, { asUser: 'u-staff' })
+  assert.equal(staff.ok, true, staff.error && staff.error.message)
+  assert.deepEqual(staff.data.users.map((user) => user.id), ['u-staff'])
+  assert.equal(staff.data.settings.bankName, '')
+  assert.equal(staff.data.settings.bankAccount, '')
+
+  const owner = call(backend, 'identity.get', {}, { asUser: 'u-owner' })
+  assert.equal(owner.ok, true, owner.error && owner.error.message)
+  assert.ok(owner.data.users.some((user) => user.id === 'u-staff'))
+  assert.equal(owner.data.settings.bankAccount, '1234567890')
+
+  const noop = call(backend, 'users.update', {
+    id: 'u-staff', patch: { name: 'Staff' },
+  }, { asUser: 'u-owner' })
+  assert.equal(noop.ok, true, noop.error && noop.error.message)
+  assert.ok(noop.data.users.some((user) => user.id === 'u-staff'))
+  assert.equal(noop.data.settings.bankAccount, '1234567890')
+
+  const noopMissing = serviceIdentity(backend, 'users.update', {
+    id: 'u-staff', patch: { name: 'Staff' },
+  })
+  assert.equal(noopMissing.ok, false)
+  assert.equal(noopMissing.error.code, 'FORBIDDEN')
+  assert.equal(noopMissing.data, undefined)
 })
 
 test('identity mutation responses use the same permission filter as identity.get', () => {

@@ -638,14 +638,18 @@ function createIdentityService(deps) {
     };
   }
 
+  function identityIsInitialized(snapshot) {
+    if (!snapshot) return false;
+    if (snapshot.empty === false) return true;
+    if (snapshot.users && snapshot.users.length) return true;
+    if (snapshot.roles && snapshot.roles.length) return true;
+    if (snapshot.settings) return true;
+    return false;
+  }
+
   function presentDispatchSnapshot(snapshot, actorUserId) {
-    if (!snapshot || snapshot.empty) return snapshot;
-    var id = text(actorUserId).trim();
-    if (!id) return snapshot;
-    var actor = findUser(snapshot, id);
-    if (!actor || actor.status !== 'active') {
-      throw appError('FORBIDDEN', 'You cannot view identity.');
-    }
+    if (!identityIsInitialized(snapshot)) return snapshot;
+    var actor = requireActor(snapshot, actorUserId, 'You cannot view identity.');
     return presentIdentity(snapshot, actor);
   }
 
