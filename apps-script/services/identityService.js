@@ -1,7 +1,8 @@
 // Module 1 identity writes. AUTH-2 requires a session on every identity
 // action except the public allowlist (auth.login, system.health, system.ping).
-// identity.get is filtered: users.view, roles.view, and settings.view each
-// unlock only their slice. Bank details stay behind settings.view.
+// Every identity snapshot response is filtered: users.view, roles.view, and
+// settings.view each unlock only their slice. Bank details stay behind
+// settings.view. Mutation responses use the same filter as identity.get.
 // The router overwrites payload.actorUserId from the session and checks
 // ACTION_AUTHORIZATION before this service runs.
 
@@ -637,6 +638,17 @@ function createIdentityService(deps) {
     };
   }
 
+  function presentDispatchSnapshot(snapshot, actorUserId) {
+    if (!snapshot || snapshot.empty) return snapshot;
+    var id = text(actorUserId).trim();
+    if (!id) return snapshot;
+    var actor = findUser(snapshot, id);
+    if (!actor || actor.status !== 'active') {
+      throw appError('FORBIDDEN', 'You cannot view identity.');
+    }
+    return presentIdentity(snapshot, actor);
+  }
+
   function updateSettings(spreadsheet, payload, requestId) {
     var snapshot = requireReady(load(spreadsheet));
     var actor = knownUser(snapshot, payload.actorUserId, 'You cannot edit settings.');
@@ -661,17 +673,19 @@ function createIdentityService(deps) {
     var requestId = request.requestId ? String(request.requestId) : '';
     return locked(function (spreadsheet) {
       if (action === 'identity.get') {
-        var identitySnapshot = load(spreadsheet);
-        if (identitySnapshot.empty) return okEnvelope(identitySnapshot);
-        var identityActor = requireActor(identitySnapshot, payload.actorUserId, 'You cannot view identity.');
-        return okEnvelope(presentIdentity(identitySnapshot, identityActor));
+        return okEnvelope(presentDispatchSnapshot(load(spreadsheet), payload.actorUserId));
       }
       if (action === 'settings.get') {
         var settingsSnapshot = requireReady(load(spreadsheet));
         var settingsActor = requireActor(settingsSnapshot, payload.actorUserId, 'You cannot view settings.');
         return okEnvelope({ settings: presentSettings(settingsSnapshot, settingsActor) });
       }
-      if (action === 'users.list') return okEnvelope({ users: load(spreadsheet).users });
+      if (action === 'users.list') {
+        var listSnapshot = load(spreadsheet);
+        if (listSnapshot.empty) return okEnvelope({ users: [] });
+        var listActor = requireActor(listSnapshot, payload.actorUserId, 'You cannot view users.');
+        return okEnvelope({ users: presentIdentity(listSnapshot, listActor).users });
+      }
       var result;
       if (action === 'identity.bootstrap') result = bootstrap(spreadsheet, payload, requestId);
       else if (action === 'users.create') result = createUser(spreadsheet, payload, requestId);
@@ -683,7 +697,7 @@ function createIdentityService(deps) {
       else if (action === 'roles.updateMatrix') result = updateMatrix(spreadsheet, payload, requestId);
       else if (action === 'settings.update') result = updateSettings(spreadsheet, payload, requestId);
       else return errorEnvelope('UNKNOWN_ACTION', 'The action is not available.', { requestId: requestId });
-      return okEnvelope(result);
+      return okEnvelope(presentDispatchSnapshot(result, payload.actorUserId));
     });
   }
 

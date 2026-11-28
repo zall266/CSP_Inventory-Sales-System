@@ -374,6 +374,124 @@ test('identity.get redacts users, roles, and bank details by permission', () => 
   assert.equal(call(backend, 'settings.get', {}, { asUser: 'u-roles-only' }).error.code, 'FORBIDDEN')
 })
 
+test('identity mutation responses use the same permission filter as identity.get', () => {
+  const backend = ready()
+  grantOnly(backend, 'role-cashier', ['settings.edit'])
+  grantOnly(backend, 'role-settings-only', ['settings.view', 'settings.edit'])
+  grantOnly(backend, 'role-users-only', ['users.view', 'users.create', 'users.edit'])
+  grantOnly(backend, 'role-roles-only', [
+    'roles.view', 'roles.create', 'roles.edit', 'roles.deactivate', 'roles.permissions.manage',
+  ])
+
+  const ownerCreate = call(backend, 'users.create', {
+    id: 'u-owner-created', name: 'Owner Created', email: 'owner-created@coolslurppy.my',
+    roleId: 'role-staff', departmentId: 'dept-sales',
+  }, { asUser: 'u-owner' })
+  assert.equal(ownerCreate.ok, true, ownerCreate.error && ownerCreate.error.message)
+  assert.ok(ownerCreate.data.users.some((user) => user.id === 'u-staff'))
+  assert.ok(ownerCreate.data.roles.some((role) => role.id === 'role-cashier'))
+  assert.equal(ownerCreate.data.settings.bankName, 'Maybank')
+  assert.equal(ownerCreate.data.settings.bankAccount, '1234567890')
+  assert.ok(ownerCreate.data.settings.roleMatrix['role-staff'])
+
+  const settingsEditOnly = call(backend, 'settings.update', {
+    patch: { businessName: 'Cashier Company', bankName: 'CIMB', bankAccount: '999' },
+  }, { asUser: 'u-cashier' })
+  assert.equal(settingsEditOnly.ok, true, settingsEditOnly.error && settingsEditOnly.error.message)
+  assert.equal(settingsEditOnly.data.settings.businessName, 'Cashier Company')
+  assert.equal(settingsEditOnly.data.settings.bankName, '')
+  assert.equal(settingsEditOnly.data.settings.bankAccount, '')
+  assert.deepEqual(settingsEditOnly.data.users.map((user) => user.id), ['u-cashier'])
+  assert.equal(settingsEditOnly.data.settings.roleMatrix['role-staff'], undefined)
+  assert.equal(settingsEditOnly.data.userAuditLogs.length, 0)
+
+  const settingsOnly = call(backend, 'settings.update', {
+    patch: { phone: '04' },
+  }, { asUser: 'u-settings-only' })
+  assert.equal(settingsOnly.ok, true, settingsOnly.error && settingsOnly.error.message)
+  assert.equal(settingsOnly.data.settings.phone, '04')
+  assert.equal(settingsOnly.data.settings.bankName, 'CIMB')
+  assert.equal(settingsOnly.data.settings.bankAccount, '999')
+  assert.deepEqual(settingsOnly.data.users.map((user) => user.id), ['u-settings-only'])
+  assert.deepEqual(settingsOnly.data.roles.map((role) => role.id), ['role-settings-only'])
+  assert.equal(settingsOnly.data.settings.roleMatrix['role-staff'], undefined)
+  assert.equal(settingsOnly.data.userAuditLogs.length, 0)
+
+  const created = call(backend, 'users.create', {
+    id: 'u-users-created', name: 'Users Created', email: 'users-created@coolslurppy.my',
+    roleId: 'role-staff', departmentId: 'dept-sales',
+  }, { asUser: 'u-users-only' })
+  assert.equal(created.ok, true, created.error && created.error.message)
+  assert.ok(created.data.users.some((user) => user.id === 'u-users-created'))
+  assert.equal(created.data.settings.bankName, '')
+  assert.equal(created.data.settings.bankAccount, '')
+  assert.equal(created.data.settings.roleMatrix['role-staff'], undefined)
+  assert.ok(created.data.settings.roleMatrix['role-users-only'])
+
+  const updated = call(backend, 'users.update', {
+    id: 'u-users-created', patch: { name: 'Users Updated' },
+  }, { asUser: 'u-users-only' })
+  assert.equal(updated.ok, true, updated.error && updated.error.message)
+  assert.equal(updated.data.users.find((user) => user.id === 'u-users-created').name, 'Users Updated')
+  assert.equal(updated.data.settings.bankName, '')
+  assert.equal(updated.data.settings.roleMatrix['role-staff'], undefined)
+
+  const roleCreated = call(backend, 'roles.create', {
+    id: 'role-picker', name: 'Picker', description: 'Picks orders',
+  }, { asUser: 'u-roles-only' })
+  assert.equal(roleCreated.ok, true, roleCreated.error && roleCreated.error.message)
+  assert.ok(roleCreated.data.roles.some((role) => role.id === 'role-picker'))
+  assert.deepEqual(roleCreated.data.users.map((user) => user.id), ['u-roles-only'])
+  assert.equal(roleCreated.data.settings.bankName, '')
+  assert.equal(roleCreated.data.settings.bankAccount, '')
+
+  const roleUpdated = call(backend, 'roles.update', {
+    id: 'role-picker', patch: { description: 'Warehouse picks' },
+  }, { asUser: 'u-roles-only' })
+  assert.equal(roleUpdated.ok, true, roleUpdated.error && roleUpdated.error.message)
+  assert.deepEqual(roleUpdated.data.users.map((user) => user.id), ['u-roles-only'])
+  assert.equal(roleUpdated.data.settings.bankName, '')
+
+  const roleStatus = call(backend, 'roles.setStatus', {
+    id: 'role-picker', status: 'inactive',
+  }, { asUser: 'u-roles-only' })
+  assert.equal(roleStatus.ok, true, roleStatus.error && roleStatus.error.message)
+  assert.equal(roleStatus.data.roles.find((role) => role.id === 'role-picker').status, 'inactive')
+  assert.deepEqual(roleStatus.data.users.map((user) => user.id), ['u-roles-only'])
+  assert.equal(roleStatus.data.settings.bankName, '')
+
+  const saved = call(backend, 'roles.savePermissions', {
+    roleId: 'role-staff', permissions: { 'dashboard.view': true },
+  }, { asUser: 'u-roles-only' })
+  assert.equal(saved.ok, true, saved.error && saved.error.message)
+  assert.equal(saved.data.settings.roleMatrix['role-staff']['dashboard.view'], true)
+  assert.equal(saved.data.settings.bankName, '')
+  assert.equal(saved.data.settings.bankAccount, '')
+  assert.deepEqual(saved.data.users.map((user) => user.id), ['u-roles-only'])
+
+  const matrix = call(backend, 'roles.updateMatrix', {
+    matrix: {
+      'role-staff': { 'dashboard.view': false, 'reports.view': true },
+      'role-roles-only': {
+        'roles.view': true, 'roles.create': true, 'roles.edit': true,
+        'roles.deactivate': true, 'roles.permissions.manage': true,
+      },
+    },
+  }, { asUser: 'u-roles-only' })
+  assert.equal(matrix.ok, true, matrix.error && matrix.error.message)
+  assert.equal(matrix.data.settings.roleMatrix['role-staff']['reports.view'], true)
+  assert.equal(matrix.data.settings.bankName, '')
+  assert.deepEqual(matrix.data.users.map((user) => user.id), ['u-roles-only'])
+
+  const ownerSettings = call(backend, 'settings.update', {
+    patch: { website: 'https://coolslurppy.my' },
+  }, { asUser: 'u-owner' })
+  assert.equal(ownerSettings.ok, true, ownerSettings.error && ownerSettings.error.message)
+  assert.ok(ownerSettings.data.users.some((user) => user.id === 'u-staff'))
+  assert.equal(ownerSettings.data.settings.bankAccount, '999')
+  assert.ok(ownerSettings.data.settings.roleMatrix['role-staff'])
+})
+
 test('active users may perform existing session-only product, category, and party writes', () => {
   const backend = ready()
   assert.equal(call(backend, 'masters.bootstrap', {

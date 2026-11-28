@@ -307,6 +307,8 @@ test('settings.update requires settings.edit and keeps the permission matrix', (
   assert.equal(updated.data.settings.costingMethod, 'fifo')
   assert.equal(updated.data.settings.allowDiscount, false)
   assert.equal(updated.data.settings.currency, 'MYR')
+  assert.equal(updated.data.settings.bankAccount, '1234567890')
+  assert.ok(updated.data.users.some((user) => user.id === 'u-mei'))
   assert.equal(backend.spreadsheet.store.RolePermissions.length, before)
   const bad = send(backend, 'settings.update', {
     actorUserId: 'u-aina', patch: { costingMethod: 'lifo' },

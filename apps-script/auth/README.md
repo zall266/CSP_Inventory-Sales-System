@@ -151,7 +151,9 @@ The session is the only identity source. The router overwrites `payload.actorUse
 | `settings.view` | self only | own role | own role only | included | full settings | omitted |
 | Owner / Admin | full snapshot | full | full | included | full | included |
 
-`settings.get` still requires `settings.view` and redacts `roleMatrix` unless the caller also has `roles.view` or `roles.permissions.manage`. `users.list` still requires `users.view`.
+The same filter is applied to every identity snapshot response (`identity.get`, `identity.bootstrap`, `users.create` / `update`, `roles.create` / `update` / `setStatus` / `savePermissions` / `updateMatrix`, and `settings.update`), including no-change returns. Router authorization is not enough: a caller with `settings.edit` and no `settings.view` must not receive bank details or other users in the mutation response.
+
+`settings.get` still requires `settings.view` and redacts `roleMatrix` unless the caller also has `roles.view` or `roles.permissions.manage`. `users.list` still requires `users.view` and returns only the user rows the caller may see.
 
 ## Session-only writes (existing business design)
 
