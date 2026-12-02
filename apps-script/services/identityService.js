@@ -33,6 +33,9 @@ var SETTINGS_BOOLEAN_FIELDS = ['allowNegativeStock', 'batchTracking', 'expiryTra
 function createIdentityService(deps) {
   var sheets = deps.sheetRepository;
   var repository = createIdentityRepository(sheets, deps.driveStorage);
+  if (deps && typeof deps.wrapIdentityRepository === 'function') {
+    repository = deps.wrapIdentityRepository(repository);
+  }
   var audit = deps.audit || createAuditService(sheets);
   var authStore = deps.authStore;
 
@@ -780,6 +783,13 @@ function createIdentityService(deps) {
     );
   }
 
+  function identityRollbackFailedError() {
+    return appError(
+      'INTERNAL_ERROR',
+      'First Owner setup failed and identity rollback did not finish. Do not re-run bootstrapFirstOwner or reissueOwnerCredential. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs, then run bootstrapFirstOwner again.'
+    );
+  }
+
   function requireUninitialized(spreadsheet) {
     repository.ensure(spreadsheet);
     var snapshot = load(spreadsheet);
@@ -802,16 +812,28 @@ function createIdentityService(deps) {
     repository.writeDepartments(spreadsheet, []);
     repository.writeAudits(spreadsheet, []);
     repository.writeMatrix(spreadsheet, {});
-    sheets.replaceObjects(sheets.getSheet(spreadsheet, 'Settings'), []);
+    var settingsSheet = sheets.getSheet(spreadsheet, 'Settings');
+    if (settingsSheet) sheets.replaceObjects(settingsSheet, []);
+  }
+
+  function restoreUncommittedIdentity(spreadsheet, userId) {
+    if (activeCredentialFor(userId)) throw ownerSetupIncompleteError();
+    try {
+      rollbackFirstOwner(spreadsheet);
+    } catch (rollbackError) {
+      throw identityRollbackFailedError();
+    }
   }
 
   // AUTH-3: operator-only first Owner. Not an HTTP action. Holds the script
   // lock, rechecks empty identity, hardcodes the Owner role, and issues an
   // AUTH-1 credential. Client role / permissions / isOwner / actorUserId are
   // ignored. The generated secret is returned to the editor caller only.
-  // Commit point is an active u-owner credential: earlier failures roll
-  // identity back; later failures keep identity+credential and require
-  // reissueOwnerCredential(). KDF counters are never reset or reused.
+  // Identity writes and credential issuance share one try. Commit point is an
+  // active u-owner credential: earlier failures roll identity back; later
+  // failures keep identity+credential and require reissueOwnerCredential().
+  // If rollback itself throws, the error says rollback did not finish.
+  // KDF counters are never reset or reused.
   function bootstrapFirstOwner(input) {
     var payload = input && typeof input === 'object' ? input : {};
     var name = ownerName(payload.name);
@@ -845,25 +867,19 @@ function createIdentityService(deps) {
       };
       var settings = firstOwnerSettings();
       var log = userLog(user, 'user_created', user.id, user.name, 'user', '', user.name + ' · ' + role.name);
-      repository.writeDepartments(spreadsheet, [department]);
-      repository.writeRoles(spreadsheet, [role]);
-      repository.writeUsers(spreadsheet, [user]);
-      repository.writeSettings(spreadsheet, settings);
-      repository.writeAudits(spreadsheet, [log]);
       var issued;
       try {
+        repository.writeDepartments(spreadsheet, [department]);
+        repository.writeRoles(spreadsheet, [role]);
+        repository.writeUsers(spreadsheet, [user]);
+        repository.writeSettings(spreadsheet, settings);
+        repository.writeAudits(spreadsheet, [log]);
         issued = authStore.issueCredential({
           userId: user.id,
           username: email,
           createdBy: user.id,
           requestId: 'identity.bootstrapFirstOwner'
         });
-      } catch (error) {
-        if (activeCredentialFor(user.id)) throw ownerSetupIncompleteError();
-        rollbackFirstOwner(spreadsheet);
-        throw error;
-      }
-      try {
         systemAudit(spreadsheet, {
           userId: user.id,
           action: 'identity.bootstrapFirstOwner',
@@ -875,7 +891,9 @@ function createIdentityService(deps) {
           requestId: 'identity.bootstrapFirstOwner'
         });
       } catch (error) {
-        throw ownerSetupIncompleteError();
+        if (activeCredentialFor(user.id)) throw ownerSetupIncompleteError();
+        restoreUncommittedIdentity(spreadsheet, user.id);
+        throw error;
       }
       return {
         ok: true,

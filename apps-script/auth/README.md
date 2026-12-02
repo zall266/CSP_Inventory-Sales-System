@@ -231,9 +231,15 @@ Commit point: an **active** `u-owner` credential row. Bootstrap never claims rol
 | Failure point | Identity | Owner credential | Retry |
 | --- | --- | --- | --- |
 | Name/email validation, missing pepper | unchanged (empty) | none | Fix input / pepper, run `bootstrapFirstOwner` again |
+| Department, role, user, settings, or user-audit write (including persist-then-throw) | rolled back to empty | none | Run `bootstrapFirstOwner` again. No KDF counter is consumed |
 | KDF generation / counter persist, or `kdf_advance` append | rolled back to empty | none | Run `bootstrapFirstOwner` again. The used KDF counter is skipped, never reused |
 | AuthCredentials write throws **before** the new row is stored | rolled back to empty | none | Run `bootstrapFirstOwner` again. Counter hole is acceptable |
 | AuthCredentials write completed, then session revocation, `credential_issued`, or identity audit fails | **kept** (Owner exists) | **kept** (active `hmac-sha256` row) | Do **not** re-run `bootstrapFirstOwner` (`CONFLICT`). Run `reissueOwnerCredential()` |
+| Identity rollback itself throws | leftover partial identity | none | Do **not** re-run bootstrap or reissue. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs, then run `bootstrapFirstOwner` |
+
+The identity writes and credential issuance share one `try`. Before an active `u-owner` credential exists, any failure calls `rollbackFirstOwner()`. After that credential exists, identity is never rolled back.
+
+If rollback throws, the error says rollback did **not** finish. Bootstrap does not claim the store is empty.
 
 Rollback never deletes unrelated credentials or sessions. It only clears the identity rows this attempt wrote (Users, Roles, Departments, Settings, RolePermissions, UserAuditLogs). AuthEvents and KDF counters are append/advance-only.
 
@@ -250,6 +256,7 @@ When bootstrap reports failure **and** rolls identity back, there is no active `
 - Lost secret after a **successful** bootstrap: run `reissueOwnerCredential()`. Do not re-run `bootstrapFirstOwner`.
 - Failed bootstrap that rolled identity back: run `bootstrapFirstOwner` again.
 - Failed bootstrap whose error says to re-issue: run `reissueOwnerCredential()`.
+- Failed bootstrap whose error says identity rollback did not finish: do not reissue. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs from the editor, then run `bootstrapFirstOwner` again.
 - Full wipe of identity sheets, auth sheets, **and** Script Property counters with the same pepper: AUTH-1 disaster recovery — rotate the pepper.
 
 ## Login abuse protection

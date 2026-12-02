@@ -57,6 +57,7 @@ function app(options = {}) {
   }, {
     defaultActorId: 'u-owner',
     wrapAuthRepository: options.wrapAuthRepository,
+    wrapIdentityRepository: options.wrapIdentityRepository,
     audit: options.audit,
     skipLock: options.skipLock,
   })
@@ -678,6 +679,113 @@ test('identity audit failure after credential issuance keeps Owner and documents
   }, { anonymous: true })
   assert.equal(login.ok, true)
   assertNoSecretInState(backend, recovered.secret, failed)
+})
+
+function identityFaultingWrap(faults) {
+  return (repo) => {
+    const original = {
+      writeDepartments: repo.writeDepartments.bind(repo),
+      writeRoles: repo.writeRoles.bind(repo),
+      writeUsers: repo.writeUsers.bind(repo),
+      writeSettings: repo.writeSettings.bind(repo),
+      writeAudits: repo.writeAudits.bind(repo),
+    }
+    function persistThenThrow(flag, fn) {
+      return function (spreadsheet, records) {
+        const result = fn(spreadsheet, records)
+        if (faults[flag]) {
+          faults[flag] = false
+          throw persistError(flag + ' write completed then failed')
+        }
+        return result
+      }
+    }
+    return Object.assign({}, repo, {
+      writeDepartments: persistThenThrow('afterDepartments', original.writeDepartments),
+      writeRoles: persistThenThrow('afterRoles', original.writeRoles),
+      writeUsers(spreadsheet, users) {
+        if (faults.rollbackUsers && (!users || !users.length)) {
+          faults.rollbackUsers = false
+          throw persistError('rollback users failed')
+        }
+        original.writeUsers(spreadsheet, users)
+        if (faults.afterUsers) {
+          faults.afterUsers = false
+          throw persistError('afterUsers write completed then failed')
+        }
+      },
+      writeSettings: persistThenThrow('afterSettings', original.writeSettings),
+      writeAudits: persistThenThrow('afterAudits', original.writeAudits),
+    })
+  }
+}
+
+function assertIdentityRolledBack(backend) {
+  const leftover = backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: {},
+  })
+  assert.equal(leftover.ok, true)
+  assert.equal((leftover.data.users || []).length, 0)
+  assert.equal((leftover.data.roles || []).length, 0)
+  assert.equal((leftover.data.departments || []).length, 0)
+  assert.equal((leftover.data.userAuditLogs || []).length, 0)
+  assert.equal(Boolean(leftover.data.settings), false)
+  assert.equal(activeCredentials(backend).length, 0)
+}
+
+const identityWriteBoundaries = [
+  ['afterDepartments', 'department write'],
+  ['afterRoles', 'role write'],
+  ['afterUsers', 'user write'],
+  ['afterSettings', 'settings write'],
+  ['afterAudits', 'user audit write'],
+]
+
+for (const [flag, label] of identityWriteBoundaries) {
+  test(`${label} persist-then-throw rolls identity back so bootstrap can retry`, () => {
+    const faults = {}
+    const backend = keyedEmpty({ wrapIdentityRepository: identityFaultingWrap(faults) })
+    const unrelated = seedUnrelatedRevoked(backend)
+    const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+    faults[flag] = true
+    const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+    assert.equal(failed.error.code, 'INTERNAL_ERROR')
+    assert.equal(failed.error.message.includes('rollback did not finish'), false)
+    assertIdentityRolledBack(backend)
+    assertUnrelatedPreserved(backend, unrelated)
+    assert.equal(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+    const retry = backend.identity.bootstrapFirstOwner(ownerInput())
+    assert.equal(retry.ok, true)
+    assert.equal(retry.user.id, 'u-owner')
+    assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+    assertNoSecretInState(backend, retry.secret, failed)
+    assertUnrelatedPreserved(backend, unrelated)
+  })
+}
+
+test('identity rollback failure is reported and does not claim a clean empty store', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapIdentityRepository: identityFaultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+  faults.afterDepartments = true
+  faults.rollbackUsers = true
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(failed.error.message.includes('identity rollback did not finish'), true)
+  assert.equal(failed.error.message.includes('Re-issue the Owner credential'), false)
+  const leftover = backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: {},
+  })
+  assert.equal(leftover.ok, true)
+  assert.equal((leftover.data.departments || []).length, 1)
+  assert.equal(activeCredentials(backend).length, 0)
+  assertUnrelatedPreserved(backend, unrelated)
+  assert.equal(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+  const retry = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(retry.error.code, 'CONFLICT')
+  const reissue = catchError(() => backend.identity.reissueOwnerCredential())
+  assert.equal(reissue.error.code, 'CONFLICT')
 })
 
 function isOwner(snapshot) {

@@ -389,6 +389,7 @@ export function attachAuthServices(backend, options = {}) {
     driveStorage,
     authStore,
     audit: options.audit,
+    wrapIdentityRepository: options.wrapIdentityRepository,
   })
   backend.defaultActorId = options.defaultActorId || backend.defaultActorId || 'u-aina'
   backend._sessions = Object.create(null)
