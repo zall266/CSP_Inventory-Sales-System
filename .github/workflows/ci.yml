@@ -8,6 +8,9 @@ on:
       - opened
       - synchronize
       - reopened
+  push:
+    branches:
+      - 'cursor/**'
 
 permissions:
   contents: read
