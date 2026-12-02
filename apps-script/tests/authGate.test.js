@@ -346,6 +346,12 @@ test('public future auth actions are not inferred from the auth. prefix', () => 
   assert.equal(register.error.code, 'UNAUTHORIZED')
   const owner = call(backend, 'auth.register', { email: 'x@y.z' }, { asUser: 'u-owner' })
   assert.equal(owner.error.code, 'UNKNOWN_ACTION')
+  const bootstrap = call(backend, 'auth.bootstrapOwner', { name: 'Aina', email: 'aina@coolslurppy.my' }, { anonymous: true })
+  assert.equal(bootstrap.error.code, 'UNAUTHORIZED')
+  const bootstrapAuthed = call(backend, 'auth.bootstrapOwner', { name: 'Aina', email: 'aina@coolslurppy.my' }, { asUser: 'u-owner' })
+  assert.equal(bootstrapAuthed.error.code, 'UNKNOWN_ACTION')
+  const firstOwner = call(backend, 'identity.bootstrapFirstOwner', { name: 'Aina', email: 'aina@coolslurppy.my' }, { asUser: 'u-owner' })
+  assert.equal(firstOwner.error.code, 'UNKNOWN_ACTION')
 })
 
 test('identity.get redacts users, roles, and bank details by permission', () => {

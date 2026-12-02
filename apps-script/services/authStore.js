@@ -1,6 +1,9 @@
 function createAuthStore(dependencies) {
   var sheets = dependencies.sheetRepository;
   var repo = createAuthRepository(sheets);
+  if (dependencies && typeof dependencies.wrapAuthRepository === 'function') {
+    repo = dependencies.wrapAuthRepository(repo);
+  }
   var clock = dependencies.now || function () { return new Date(); };
   var skipLock = Boolean(dependencies && dependencies.skipLock);
 
@@ -278,6 +281,38 @@ function createAuthStore(dependencies) {
     });
   }
 
+  // AUTH-3 recovery helper. Revokes active rows for one userId only. Does not
+  // delete rows, does not reset KDF counters, and does not touch other users.
+  function revokeActiveCredentialsForUser(userId, reason) {
+    return guarded(function () {
+      var spreadsheet = open();
+      var target = String(userId || '').trim();
+      if (!target) throw appError('VALIDATION_ERROR', 'User is not valid.');
+      var now = stamp();
+      var changed = false;
+      var next = repo.readCredentials(spreadsheet).map(function (item) {
+        if (item.userId !== target || item.status !== 'active') return item;
+        changed = true;
+        return Object.assign({}, item, { status: 'revoked', updatedAt: now });
+      });
+      if (changed) {
+        repo.writeCredentials(spreadsheet, next);
+        repo.appendEvent(spreadsheet, {
+          id: createId(),
+          timestamp: now,
+          actorUserId: target,
+          targetUserId: target,
+          eventType: 'credential_revoked',
+          result: 'ok',
+          reason: String(reason || 'revoked'),
+          requestId: ''
+        });
+      }
+      revokeUserSessionsUnlocked(spreadsheet, target, reason || 'credential_revoked');
+      return { ok: true, revoked: changed };
+    });
+  }
+
   // Logout revokes only the presented session. Other sessions for the same
   // user stay valid. Credential replace/rotate still uses revokeUserSessions.
   function revokeCurrentSession(token, reason) {
@@ -435,6 +470,10 @@ function createAuthStore(dependencies) {
     return repo.readCredentials(open());
   }
 
+  function readSessions() {
+    return repo.readSessions(open());
+  }
+
   return {
     ensureSheets: ensureSheets,
     issueCredential: issueCredential,
@@ -444,10 +483,12 @@ function createAuthStore(dependencies) {
     validateSession: validateSession,
     revokeCurrentSession: revokeCurrentSession,
     revokeUserSessions: revokeUserSessions,
+    revokeActiveCredentialsForUser: revokeActiveCredentialsForUser,
     isLoginThrottled: isLoginThrottled,
     recordLoginFailure: recordLoginFailure,
     clearLoginFailures: clearLoginFailures,
     readEvents: readEvents,
-    readCredentials: readCredentials
+    readCredentials: readCredentials,
+    readSessions: readSessions
   };
 }

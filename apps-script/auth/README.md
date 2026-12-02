@@ -1,6 +1,6 @@
 # Auth V1 credential store (DEV)
 
-Phase 1 HMAC-SHA256 lookup-secret store plus AUTH-1 login/session HTTP actions for the DEV Apps Script + Sheets stack. This is not a login UI, registration flow, Owner bootstrap, or production deployment.
+Phase 1 HMAC-SHA256 lookup-secret store plus AUTH-1 login/session HTTP actions, AUTH-2 authorization, and AUTH-3 editor-only first Owner bootstrap for the DEV Apps Script + Sheets stack. This is not a login UI, public registration flow, or production deployment.
 
 Do not merge, clasp-push, or change PROD from this document. Do not put a real pepper in git, logs, sheet cells, or chat.
 
@@ -168,7 +168,96 @@ Image mutation, agent prices, and agent writes still use their existing permissi
 
 Inactive, pending, rejected, or missing users cannot keep using a previously issued session.
 
-Initialization: anonymous bootstrap is rejected. Owner-only bootstrap remains available so tests and a signed-in Owner can seed empty DEV sheets. It cannot run twice on already-initialized data. Owner bootstrap UI and first-user HTTP registration belong to AUTH-3. Seed names such as Aina Rahman do not become authenticated users until AUTH-3 issues credentials.
+Initialization: anonymous HTTP bootstrap is rejected. `identity.bootstrap` remains Owner-only so tests and a signed-in Owner can seed empty DEV sheets. It cannot run twice on already-initialized data. First Owner creation is AUTH-3 and is **not** an HTTP action.
+
+## AUTH-3 first Owner bootstrap
+
+There is no public Owner registration and no `auth.bootstrapOwner` API. The chicken-and-egg of “HTTP requires a session, a session requires an Owner” is solved by an Apps Script **editor** function:
+
+```javascript
+bootstrapFirstOwner('Aina Rahman', 'aina@coolslurppy.my')
+```
+
+### Why this design
+
+Anyone who can run a function in the Apps Script editor can already read `AUTH_CREDENTIAL_PEPPER` from Script Properties. That is the existing trust boundary. A public HTTP setup secret or unauthenticated registration route would be a weaker boundary.
+
+### Operator procedure (DEV)
+
+1. Confirm Script Properties include `ENVIRONMENT`, `SPREADSHEET_ID`, `DRIVE_ROOT_ID`, `TIMEZONE`, and `AUTH_CREDENTIAL_PEPPER` (see pepper provisioning above).
+2. Run `initializeFoundation` once from the editor if AuditLogs / Idempotency / Counters do not exist.
+3. Open the existing DEV Apps Script project as an editor. Run `bootstrapFirstOwner(name, email)`.
+4. Copy the returned `secret` from the execution **result**. Do not `Logger.log` it. Do not paste it into Sheets, git, chat, or frontend code.
+5. If the run fails with a message to re-issue the Owner credential, run `reissueOwnerCredential()` instead of bootstrap. Copy that new secret from the result.
+6. Sign in later through AUTH-1 `auth.login` with that email and secret. AUTH-4 will hold the session token in `sessionStorage`.
+
+### What it creates
+
+Under the script lock, after rechecking that identity is still uninitialized:
+
+- Department `dept-management`
+- Protected Owner role `role-owner` (`legacyRole: owner`)
+- Active user `u-owner` with that role
+- Minimal settings (no bank details) and a full Owner permission row
+- AUTH-1 credential (`hmac-sha256` secret hash). The plaintext secret is returned once to the editor caller.
+
+Client-supplied `role`, `roleId`, `permissions`, `isOwner`, and `actorUserId` are ignored.
+
+### Fail-closed rules
+
+- Any existing user, role, department, settings row, user audit log, **active** credential, or **live** session → `CONFLICT`.
+- Revoked leftover credentials/sessions from a previous failed attempt do not count as initialized and do not block retry.
+- A second call after success → `CONFLICT`.
+- Concurrent calls share `LockService.getScriptLock()`. A caller that cannot get the lock gets `CONFLICT` and writes nothing.
+- Invalid name/email → `VALIDATION_ERROR` and no rows.
+- Missing/invalid pepper → `INTERNAL_ERROR` before identity writes.
+
+HTTP `doPost` / `doGet` cannot run this. `auth.bootstrapOwner`, `identity.bootstrapFirstOwner`, and `identity.reissueOwnerCredential` are unknown actions.
+
+### Partial failure and recovery
+
+AUTH-1 `issueCredential` is ordered, not atomic:
+
+1. KDF counter / `AUTH_KDF_INITIALIZED` (Script Properties)
+2. AuthEvents `kdf_advance`
+3. AuthCredentials write
+4. Session revocation (`AuthSessions` rewrite)
+5. AuthEvents `credential_issued`
+
+AUTH-3 then appends AuditLogs `identity.bootstrapFirstOwner`.
+
+Commit point: an **active** `u-owner` credential row. Bootstrap never claims rollback after that row exists.
+
+| Failure point | Identity | Owner credential | Retry |
+| --- | --- | --- | --- |
+| Name/email validation, missing pepper | unchanged (empty) | none | Fix input / pepper, run `bootstrapFirstOwner` again |
+| Department, role, user, settings, or user-audit write (including persist-then-throw) | rolled back to empty | none | Run `bootstrapFirstOwner` again. No KDF counter is consumed |
+| KDF generation / counter persist, or `kdf_advance` append | rolled back to empty | none | Run `bootstrapFirstOwner` again. The used KDF counter is skipped, never reused |
+| AuthCredentials write throws **before** the new row is stored | rolled back to empty | none | Run `bootstrapFirstOwner` again. Counter hole is acceptable |
+| AuthCredentials write completed, then session revocation, `credential_issued`, or identity audit fails | **kept** (Owner exists) | **kept** (active `hmac-sha256` row) | Do **not** re-run `bootstrapFirstOwner` (`CONFLICT`). Run `reissueOwnerCredential()` |
+| Identity rollback itself throws | leftover partial identity | none | Do **not** re-run bootstrap or reissue. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs, then run `bootstrapFirstOwner` |
+
+The identity writes and credential issuance share one `try`. Before an active `u-owner` credential exists, any failure calls `rollbackFirstOwner()`. After that credential exists, identity is never rolled back.
+
+If rollback throws, the error says rollback did **not** finish. Bootstrap does not claim the store is empty.
+
+Rollback never deletes unrelated credentials or sessions. It only clears the identity rows this attempt wrote (Users, Roles, Departments, Settings, RolePermissions, UserAuditLogs). AuthEvents and KDF counters are append/advance-only.
+
+When bootstrap reports failure **and** rolls identity back, there is no active `u-owner` credential. When bootstrap reports failure **after** the credential was stored, identity and that credential stay together; the generated secret is not returned. That is not an orphan: recover with `reissueOwnerCredential()`.
+
+`reissueOwnerCredential()` is editor-only. It calls AUTH-1 `issueCredential` for the existing `u-owner` row, returns a new secret once, revokes the previous hash and `u-owner` sessions, and does not reset KDF counters. It refuses to run when identity is empty or `u-owner` is missing/inactive/not Owner.
+
+### Verify completion
+
+`auth.login` with the Owner email and returned secret succeeds. `Users` contains one active Owner. `AuthCredentials` contains one **active** `hmac-sha256` row whose `secretHash` is not the plaintext secret.
+
+### Recovery
+
+- Lost secret after a **successful** bootstrap: run `reissueOwnerCredential()`. Do not re-run `bootstrapFirstOwner`.
+- Failed bootstrap that rolled identity back: run `bootstrapFirstOwner` again.
+- Failed bootstrap whose error says to re-issue: run `reissueOwnerCredential()`.
+- Failed bootstrap whose error says identity rollback did not finish: do not reissue. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs from the editor, then run `bootstrapFirstOwner` again.
+- Full wipe of identity sheets, auth sheets, **and** Script Property counters with the same pepper: AUTH-1 disaster recovery — rotate the pepper.
 
 ## Login abuse protection
 

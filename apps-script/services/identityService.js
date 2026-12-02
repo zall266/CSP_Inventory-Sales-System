@@ -5,6 +5,8 @@
 // settings.view. Mutation responses use the same filter as identity.get.
 // The router overwrites payload.actorUserId from the session and checks
 // ACTION_AUTHORIZATION before this service runs.
+// AUTH-3 first Owner creation is bootstrapFirstOwner(), an editor-only method.
+// It is not an HTTP action and is not in IDENTITY_ACTIONS.
 
 var IDENTITY_ACTIONS = {
   'identity.get': true,
@@ -31,7 +33,11 @@ var SETTINGS_BOOLEAN_FIELDS = ['allowNegativeStock', 'batchTracking', 'expiryTra
 function createIdentityService(deps) {
   var sheets = deps.sheetRepository;
   var repository = createIdentityRepository(sheets, deps.driveStorage);
+  if (deps && typeof deps.wrapIdentityRepository === 'function') {
+    repository = deps.wrapIdentityRepository(repository);
+  }
   var audit = deps.audit || createAuditService(sheets);
+  var authStore = deps.authStore;
 
   function canHandle(action) {
     return Boolean(IDENTITY_ACTIONS[action]);
@@ -705,5 +711,252 @@ function createIdentityService(deps) {
     });
   }
 
-  return { canHandle: canHandle, dispatch: dispatch };
+  function ownerEmail(value) {
+    var email = text(value).trim().toLowerCase();
+    if (!email) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw appError('VALIDATION_ERROR', 'Email is not valid.');
+    }
+    return email;
+  }
+
+  function ownerName(value) {
+    var name = text(value).trim();
+    if (!name) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    return name;
+  }
+
+  function firstOwnerSettings() {
+    return {
+      businessName: '',
+      legalName: '',
+      logoUrl: '',
+      phone: '',
+      email: '',
+      address: '',
+      website: '',
+      registrationNo: '',
+      bankName: '',
+      bankAccount: '',
+      paymentTerms: '',
+      documentTerms: '',
+      currency: 'MYR',
+      defaultWarehouseId: '',
+      allowNegativeStock: false,
+      costingMethod: 'average',
+      batchTracking: false,
+      expiryTracking: false,
+      defaultCustomerId: '',
+      allowDiscount: false,
+      allowReturns: false,
+      enabledPaymentMethods: ['cash'],
+      roleMatrix: { 'role-owner': fullPermissions() }
+    };
+  }
+
+  function activeCredentialFor(userId) {
+    var rows = authStore.readCredentials();
+    var i;
+    for (i = 0; i < rows.length; i += 1) {
+      if (rows[i].userId === userId && rows[i].status === 'active') return rows[i];
+    }
+    return null;
+  }
+
+  function authStoreHasUsableState() {
+    var credentials = authStore.readCredentials();
+    var i;
+    for (i = 0; i < credentials.length; i += 1) {
+      if (credentials[i].status === 'active') return true;
+    }
+    var sessions = authStore.readSessions();
+    for (i = 0; i < sessions.length; i += 1) {
+      if (!sessions[i].revokedAt) return true;
+    }
+    return false;
+  }
+
+  function ownerSetupIncompleteError() {
+    return appError(
+      'INTERNAL_ERROR',
+      'First Owner setup did not finish after the credential was stored. Do not re-run bootstrapFirstOwner. Re-issue the Owner credential from the editor.'
+    );
+  }
+
+  function identityRollbackFailedError() {
+    return appError(
+      'INTERNAL_ERROR',
+      'First Owner setup failed and identity rollback did not finish. Do not re-run bootstrapFirstOwner or reissueOwnerCredential. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs, then run bootstrapFirstOwner again.'
+    );
+  }
+
+  function requireUninitialized(spreadsheet) {
+    repository.ensure(spreadsheet);
+    var snapshot = load(spreadsheet);
+    if (identityIsInitialized(snapshot)) throw appError('CONFLICT', 'Identity is already initialized.');
+    if (snapshot.departments && snapshot.departments.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (snapshot.userAuditLogs && snapshot.userAuditLogs.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    authStore.ensureSheets();
+    if (authStoreHasUsableState()) throw appError('CONFLICT', 'Identity is already initialized.');
+    return snapshot;
+  }
+
+  function rollbackFirstOwner(spreadsheet) {
+    repository.writeUsers(spreadsheet, []);
+    repository.writeRoles(spreadsheet, []);
+    repository.writeDepartments(spreadsheet, []);
+    repository.writeAudits(spreadsheet, []);
+    repository.writeMatrix(spreadsheet, {});
+    var settingsSheet = sheets.getSheet(spreadsheet, 'Settings');
+    if (settingsSheet) sheets.replaceObjects(settingsSheet, []);
+  }
+
+  function restoreUncommittedIdentity(spreadsheet, userId) {
+    if (activeCredentialFor(userId)) throw ownerSetupIncompleteError();
+    try {
+      rollbackFirstOwner(spreadsheet);
+    } catch (rollbackError) {
+      throw identityRollbackFailedError();
+    }
+  }
+
+  // AUTH-3: operator-only first Owner. Not an HTTP action. Holds the script
+  // lock, rechecks empty identity, hardcodes the Owner role, and issues an
+  // AUTH-1 credential. Client role / permissions / isOwner / actorUserId are
+  // ignored. The generated secret is returned to the editor caller only.
+  // Identity writes and credential issuance share one try. Commit point is an
+  // active u-owner credential: earlier failures roll identity back; later
+  // failures keep identity+credential and require reissueOwnerCredential().
+  // If rollback itself throws, the error says rollback did not finish.
+  // KDF counters are never reset or reused.
+  function bootstrapFirstOwner(input) {
+    var payload = input && typeof input === 'object' ? input : {};
+    var name = ownerName(payload.name);
+    var email = ownerEmail(payload.email);
+    return locked(function (spreadsheet) {
+      requireUninitialized(spreadsheet);
+      authReadPepper();
+      var stamp = nowIso();
+      var department = { id: 'dept-management', name: 'Management', status: 'active' };
+      var role = {
+        id: 'role-owner',
+        name: 'Owner',
+        description: 'Full system access. Protected account.',
+        status: 'active',
+        protected: true,
+        legacyRole: 'owner',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var user = {
+        id: 'u-owner',
+        name: name,
+        email: email,
+        roleId: role.id,
+        role: role.legacyRole,
+        departmentId: department.id,
+        status: 'active',
+        lastLogin: 'Never',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var settings = firstOwnerSettings();
+      var log = userLog(user, 'user_created', user.id, user.name, 'user', '', user.name + ' · ' + role.name);
+      var issued;
+      try {
+        repository.writeDepartments(spreadsheet, [department]);
+        repository.writeRoles(spreadsheet, [role]);
+        repository.writeUsers(spreadsheet, [user]);
+        repository.writeSettings(spreadsheet, settings);
+        repository.writeAudits(spreadsheet, [log]);
+        issued = authStore.issueCredential({
+          userId: user.id,
+          username: email,
+          createdBy: user.id,
+          requestId: 'identity.bootstrapFirstOwner'
+        });
+        systemAudit(spreadsheet, {
+          userId: user.id,
+          action: 'identity.bootstrapFirstOwner',
+          entityType: 'user',
+          entityId: user.id,
+          reference: email,
+          before: '',
+          after: user.name,
+          requestId: 'identity.bootstrapFirstOwner'
+        });
+      } catch (error) {
+        if (activeCredentialFor(user.id)) throw ownerSetupIncompleteError();
+        restoreUncommittedIdentity(spreadsheet, user.id);
+        throw error;
+      }
+      return {
+        ok: true,
+        user: { id: user.id, name: user.name, email: user.email, roleId: user.roleId, status: user.status },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  // AUTH-3 recovery: Owner identity and credential already exist, but the
+  // bootstrap secret was not returned. Editor only. Replaces the u-owner
+  // credential through AUTH-1 issueCredential. Does not reset KDF counters.
+  function reissueOwnerCredential() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var user = null;
+      var i;
+      for (i = 0; i < snapshot.users.length; i += 1) {
+        if (snapshot.users[i].id === 'u-owner') {
+          user = snapshot.users[i];
+          break;
+        }
+      }
+      if (!user || user.status !== 'active' || !isOwnerUser(snapshot, user)) {
+        throw appError('CONFLICT', 'The Owner account is not available.');
+      }
+      var issued = authStore.issueCredential({
+        userId: user.id,
+        username: user.email,
+        createdBy: user.id,
+        requestId: 'identity.reissueOwnerCredential'
+      });
+      systemAudit(spreadsheet, {
+        userId: user.id,
+        action: 'identity.reissueOwnerCredential',
+        entityType: 'user',
+        entityId: user.id,
+        reference: user.email,
+        before: '',
+        after: user.name,
+        requestId: 'identity.reissueOwnerCredential'
+      });
+      return {
+        ok: true,
+        user: { id: user.id, name: user.name, email: user.email, roleId: user.roleId, status: user.status },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  return {
+    canHandle: canHandle,
+    dispatch: dispatch,
+    bootstrapFirstOwner: bootstrapFirstOwner,
+    reissueOwnerCredential: reissueOwnerCredential
+  };
 }
