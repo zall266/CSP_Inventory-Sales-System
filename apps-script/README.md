@@ -20,7 +20,7 @@ system service
   -> private Drive folder id
 ```
 
-`auth/boundary.js` plus `auth/actionPermissions.js` are the AUTH-2 server-side gate. Public actions are only `system.health`, `system.ping`, and `auth.login`. Every other dispatched action requires a valid session, an active Users-sheet principal, and an explicit ACTION_AUTHORIZATION classification. Unmapped and unknown actions fail closed. See `auth/README.md`. Do not clasp-push AUTH-2 until AUTH-4 ships a login UI.
+`auth/boundary.js` plus `auth/actionPermissions.js` are the AUTH-2 server-side gate. Public actions are only `system.health`, `system.ping`, and `auth.login`. Every other dispatched action requires a valid session, an active Users-sheet principal, and an explicit ACTION_AUTHORIZATION classification. Unmapped and unknown actions fail closed. First Owner creation is the editor-only `bootstrapFirstOwner(name, email)` function (AUTH-3). It is not a public API. See `auth/README.md`. Do not clasp-push AUTH-2/AUTH-3 until AUTH-4 ships a login UI.
 
 ## DEV resources
 
@@ -82,6 +82,8 @@ The Action does not set Script Properties and does not run `initializeFoundation
 `apps-script/.claspignore` keeps Node tests, markdown, and credential files out of the push. Apps Script source and `appsscript.json` stay included.
 
 After a successful Action run, set the four Script Properties if they are not set, then run `initializeFoundation` once from the Apps Script editor. Leave `TEMPORARY_CspAccessTest` in the Apps Script project until `system.health` reports `foundationReady: true`. Delete that temporary file after that check. After the first web-app deployment, store the printed deployment id in `CSP_DEV_WEBAPP_DEPLOYMENT_ID` before the next run.
+
+First Owner (AUTH-3): after pepper is installed and foundation is ready, run `bootstrapFirstOwner(name, email)` from the editor. Copy the returned secret from the execution result. There is no public registration URL.
 
 The web app executes as the deploying account. DEV access is anonymous so the existing Vite adapter can call `/exec`. The script still opens the private spreadsheet and Drive root. Shared-link access to those files is not the security model.
 

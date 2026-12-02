@@ -5,6 +5,8 @@
 // settings.view. Mutation responses use the same filter as identity.get.
 // The router overwrites payload.actorUserId from the session and checks
 // ACTION_AUTHORIZATION before this service runs.
+// AUTH-3 first Owner creation is bootstrapFirstOwner(), an editor-only method.
+// It is not an HTTP action and is not in IDENTITY_ACTIONS.
 
 var IDENTITY_ACTIONS = {
   'identity.get': true,
@@ -32,6 +34,7 @@ function createIdentityService(deps) {
   var sheets = deps.sheetRepository;
   var repository = createIdentityRepository(sheets, deps.driveStorage);
   var audit = deps.audit || createAuditService(sheets);
+  var authStore = deps.authStore;
 
   function canHandle(action) {
     return Boolean(IDENTITY_ACTIONS[action]);
@@ -705,5 +708,148 @@ function createIdentityService(deps) {
     });
   }
 
-  return { canHandle: canHandle, dispatch: dispatch };
+  function ownerEmail(value) {
+    var email = text(value).trim().toLowerCase();
+    if (!email) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw appError('VALIDATION_ERROR', 'Email is not valid.');
+    }
+    return email;
+  }
+
+  function ownerName(value) {
+    var name = text(value).trim();
+    if (!name) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    return name;
+  }
+
+  function firstOwnerSettings() {
+    return {
+      businessName: '',
+      legalName: '',
+      logoUrl: '',
+      phone: '',
+      email: '',
+      address: '',
+      website: '',
+      registrationNo: '',
+      bankName: '',
+      bankAccount: '',
+      paymentTerms: '',
+      documentTerms: '',
+      currency: 'MYR',
+      defaultWarehouseId: '',
+      allowNegativeStock: false,
+      costingMethod: 'average',
+      batchTracking: false,
+      expiryTracking: false,
+      defaultCustomerId: '',
+      allowDiscount: false,
+      allowReturns: false,
+      enabledPaymentMethods: ['cash'],
+      roleMatrix: { 'role-owner': fullPermissions() }
+    };
+  }
+
+  function requireUninitialized(spreadsheet) {
+    repository.ensure(spreadsheet);
+    var snapshot = load(spreadsheet);
+    if (identityIsInitialized(snapshot)) throw appError('CONFLICT', 'Identity is already initialized.');
+    if (snapshot.departments && snapshot.departments.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (snapshot.userAuditLogs && snapshot.userAuditLogs.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    authStore.ensureSheets();
+    if (authStore.readCredentials().length) throw appError('CONFLICT', 'Identity is already initialized.');
+    if (authStore.readSessions().length) throw appError('CONFLICT', 'Identity is already initialized.');
+    return snapshot;
+  }
+
+  function rollbackFirstOwner(spreadsheet) {
+    repository.writeUsers(spreadsheet, []);
+    repository.writeRoles(spreadsheet, []);
+    repository.writeDepartments(spreadsheet, []);
+    repository.writeAudits(spreadsheet, []);
+    repository.writeMatrix(spreadsheet, {});
+    sheets.replaceObjects(sheets.getSheet(spreadsheet, 'Settings'), []);
+  }
+
+  // AUTH-3: operator-only first Owner. Not an HTTP action. Holds the script
+  // lock, rechecks empty identity, hardcodes the Owner role, and issues an
+  // AUTH-1 credential. Client role / permissions / isOwner / actorUserId are
+  // ignored. The generated secret is returned to the editor caller only.
+  function bootstrapFirstOwner(input) {
+    var payload = input && typeof input === 'object' ? input : {};
+    var name = ownerName(payload.name);
+    var email = ownerEmail(payload.email);
+    return locked(function (spreadsheet) {
+      requireUninitialized(spreadsheet);
+      authReadPepper();
+      var stamp = nowIso();
+      var department = { id: 'dept-management', name: 'Management', status: 'active' };
+      var role = {
+        id: 'role-owner',
+        name: 'Owner',
+        description: 'Full system access. Protected account.',
+        status: 'active',
+        protected: true,
+        legacyRole: 'owner',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var user = {
+        id: 'u-owner',
+        name: name,
+        email: email,
+        roleId: role.id,
+        role: role.legacyRole,
+        departmentId: department.id,
+        status: 'active',
+        lastLogin: 'Never',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var settings = firstOwnerSettings();
+      var log = userLog(user, 'user_created', user.id, user.name, 'user', '', user.name + ' · ' + role.name);
+      repository.writeDepartments(spreadsheet, [department]);
+      repository.writeRoles(spreadsheet, [role]);
+      repository.writeUsers(spreadsheet, [user]);
+      repository.writeSettings(spreadsheet, settings);
+      repository.writeAudits(spreadsheet, [log]);
+      var issued;
+      try {
+        issued = authStore.issueCredential({
+          userId: user.id,
+          username: email,
+          createdBy: user.id,
+          requestId: 'identity.bootstrapFirstOwner'
+        });
+      } catch (error) {
+        rollbackFirstOwner(spreadsheet);
+        throw error;
+      }
+      systemAudit(spreadsheet, {
+        userId: user.id,
+        action: 'identity.bootstrapFirstOwner',
+        entityType: 'user',
+        entityId: user.id,
+        reference: email,
+        before: '',
+        after: user.name,
+        requestId: 'identity.bootstrapFirstOwner'
+      });
+      return {
+        ok: true,
+        user: { id: user.id, name: user.name, email: user.email, roleId: user.roleId, status: user.status },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  return { canHandle: canHandle, dispatch: dispatch, bootstrapFirstOwner: bootstrapFirstOwner };
 }

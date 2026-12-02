@@ -383,6 +383,11 @@ export function attachAuthServices(backend, options = {}) {
     driveStorage,
     authStore,
   })
+  backend.identity = context.createIdentityService({
+    sheetRepository: sheets,
+    driveStorage,
+    authStore,
+  })
   backend.defaultActorId = options.defaultActorId || backend.defaultActorId || 'u-aina'
   backend._sessions = Object.create(null)
   backend.sessionFor = (userId) => {

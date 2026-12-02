@@ -1,6 +1,6 @@
 # Auth V1 credential store (DEV)
 
-Phase 1 HMAC-SHA256 lookup-secret store plus AUTH-1 login/session HTTP actions for the DEV Apps Script + Sheets stack. This is not a login UI, registration flow, Owner bootstrap, or production deployment.
+Phase 1 HMAC-SHA256 lookup-secret store plus AUTH-1 login/session HTTP actions, AUTH-2 authorization, and AUTH-3 editor-only first Owner bootstrap for the DEV Apps Script + Sheets stack. This is not a login UI, public registration flow, or production deployment.
 
 Do not merge, clasp-push, or change PROD from this document. Do not put a real pepper in git, logs, sheet cells, or chat.
 
@@ -168,7 +168,58 @@ Image mutation, agent prices, and agent writes still use their existing permissi
 
 Inactive, pending, rejected, or missing users cannot keep using a previously issued session.
 
-Initialization: anonymous bootstrap is rejected. Owner-only bootstrap remains available so tests and a signed-in Owner can seed empty DEV sheets. It cannot run twice on already-initialized data. Owner bootstrap UI and first-user HTTP registration belong to AUTH-3. Seed names such as Aina Rahman do not become authenticated users until AUTH-3 issues credentials.
+Initialization: anonymous HTTP bootstrap is rejected. `identity.bootstrap` remains Owner-only so tests and a signed-in Owner can seed empty DEV sheets. It cannot run twice on already-initialized data. First Owner creation is AUTH-3 and is **not** an HTTP action.
+
+## AUTH-3 first Owner bootstrap
+
+There is no public Owner registration and no `auth.bootstrapOwner` API. The chicken-and-egg of “HTTP requires a session, a session requires an Owner” is solved by an Apps Script **editor** function:
+
+```javascript
+bootstrapFirstOwner('Aina Rahman', 'aina@coolslurppy.my')
+```
+
+### Why this design
+
+Anyone who can run a function in the Apps Script editor can already read `AUTH_CREDENTIAL_PEPPER` from Script Properties. That is the existing trust boundary. A public HTTP setup secret or unauthenticated registration route would be a weaker boundary.
+
+### Operator procedure (DEV)
+
+1. Confirm Script Properties include `ENVIRONMENT`, `SPREADSHEET_ID`, `DRIVE_ROOT_ID`, `TIMEZONE`, and `AUTH_CREDENTIAL_PEPPER` (see pepper provisioning above).
+2. Run `initializeFoundation` once from the editor if AuditLogs / Idempotency / Counters do not exist.
+3. Open the existing DEV Apps Script project as an editor. Run `bootstrapFirstOwner(name, email)`.
+4. Copy the returned `secret` from the execution **result**. Do not `Logger.log` it. Do not paste it into Sheets, git, chat, or frontend code.
+5. Sign in later through AUTH-1 `auth.login` with that email and secret. AUTH-4 will hold the session token in `sessionStorage`.
+
+### What it creates
+
+Under the script lock, after rechecking that identity is still uninitialized:
+
+- Department `dept-management`
+- Protected Owner role `role-owner` (`legacyRole: owner`)
+- Active user `u-owner` with that role
+- Minimal settings (no bank details) and a full Owner permission row
+- AUTH-1 credential (`hmac-sha256` secret hash). The plaintext secret is returned once to the editor caller.
+
+Client-supplied `role`, `roleId`, `permissions`, `isOwner`, and `actorUserId` are ignored.
+
+### Fail-closed rules
+
+- Any existing user, role, department, settings row, user audit log, credential, or session → `CONFLICT`.
+- A second call after success → `CONFLICT`.
+- Concurrent calls share `LockService.getScriptLock()`. A caller that cannot get the lock gets `CONFLICT` and writes nothing.
+- Invalid name/email → `VALIDATION_ERROR` and no rows.
+- Missing/invalid pepper → `INTERNAL_ERROR` before identity writes.
+- If credential issuance fails after identity rows were written, those identity rows are rolled back so the store is empty again.
+
+HTTP `doPost` / `doGet` cannot run this. `auth.bootstrapOwner` and `identity.bootstrapFirstOwner` are unknown actions.
+
+### Verify completion
+
+`auth.login` with the Owner email and returned secret succeeds. `Users` contains one active Owner. `AuthCredentials` contains one `hmac-sha256` row whose `secretHash` is not the plaintext secret.
+
+### Recovery
+
+If the operator loses the secret before first login, a script editor can call the existing AUTH-1 `issueCredential` path (not HTTP) for `u-owner`. Do not re-run `bootstrapFirstOwner`. If both identity sheets and auth sheets plus Script Property counters were wiped, treat it as AUTH-1 disaster recovery and rotate the pepper.
 
 ## Login abuse protection
 

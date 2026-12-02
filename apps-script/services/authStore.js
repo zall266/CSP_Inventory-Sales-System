@@ -435,6 +435,10 @@ function createAuthStore(dependencies) {
     return repo.readCredentials(open());
   }
 
+  function readSessions() {
+    return repo.readSessions(open());
+  }
+
   return {
     ensureSheets: ensureSheets,
     issueCredential: issueCredential,
@@ -448,6 +452,7 @@ function createAuthStore(dependencies) {
     recordLoginFailure: recordLoginFailure,
     clearLoginFailures: clearLoginFailures,
     readEvents: readEvents,
-    readCredentials: readCredentials
+    readCredentials: readCredentials,
+    readSessions: readSessions
   };
 }

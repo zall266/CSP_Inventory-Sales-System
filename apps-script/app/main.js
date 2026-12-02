@@ -14,7 +14,11 @@ function defaultBackend() {
       driveStorage: drive,
       authStore: authStore
     }),
-    identity: createIdentityService({ sheetRepository: sheets, driveStorage: drive }),
+    identity: createIdentityService({
+      sheetRepository: sheets,
+      driveStorage: drive,
+      authStore: authStore
+    }),
     masters: createMasterService({ sheetRepository: sheets }),
     products: createProductService({ sheetRepository: sheets, driveStorage: drive }),
     parties: createPartyService({ sheetRepository: sheets }),
@@ -99,4 +103,13 @@ function doPost(event) {
 
 function initializeFoundation() {
   return createFoundationService(createSheetRepository()).initialize();
+}
+
+// AUTH-3: run from the Apps Script editor only. Not reachable from doGet/doPost.
+// Copy the returned secret from the execution result. Do not log it.
+function bootstrapFirstOwner(name, email) {
+  var input = name && typeof name === 'object' && !Array.isArray(name)
+    ? name
+    : { name: name, email: email };
+  return defaultBackend().identity.bootstrapFirstOwner(input);
 }
