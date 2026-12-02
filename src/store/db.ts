@@ -1,4 +1,5 @@
 import { identityApiUrl, postIdentityAction } from '@/api/identityApi'
+import { getSessionSnapshot, setAuthenticatedUserListener, subscribeSession } from '@/auth/session'
 import { createSeedData, CURRENT_USER } from '@/data/seed'
 import { queueIdentityWrite, queueSettingsPatch, startIdentityHydration } from '@/store/identitySync'
 import { queueMasterWrite, startMasterHydration } from '@/store/masterSync'
@@ -2239,6 +2240,7 @@ export const db = {
     setUi({ mobileNavOpen })
   },
   switchUser(currentUserId: string) {
+    if (identityApiUrl()) return
     const user = state.users.find((item) => item.id === currentUserId)
     if (!user) return
     if (user.status !== 'active') {
@@ -2247,6 +2249,16 @@ export const db = {
     }
     setUi({ currentUserId })
     toast('Viewing as ' + user.name, displayRoleName(state, user), 'info')
+  },
+  applyAuthenticatedUser(userId: string) {
+    const id = userId.trim()
+    if (!id) return
+    if (state.ui.currentUserId === id) return
+    setUi({ currentUserId: id })
+  },
+  clearAuthenticatedUser() {
+    if (state.ui.currentUserId === defaultUi().currentUserId) return
+    setUi({ currentUserId: defaultUi().currentUserId })
   },
   setDatePreset(datePreset: UiState['datePreset'], customFrom?: string, customTo?: string) {
     setUi({
@@ -10194,6 +10206,19 @@ export const db = {
   },
 }
 
+let hydrationsForUser = ''
+
+function startAllModuleHydrations() {
+  const sessionUserId = getSessionSnapshot().user?.id || ''
+  if (identityApiUrl()) {
+    if (!sessionUserId || hydrationsForUser === sessionUserId) return
+    hydrationsForUser = sessionUserId
+  } else if (hydrationsForUser) {
+    return
+  } else {
+    hydrationsForUser = '*'
+  }
+
 startIdentityHydration({
   apply(slice) {
     setData({
@@ -10803,6 +10828,21 @@ startBomHydration({
     bomPostInFlight = false
   },
 })
+}
+
+setAuthenticatedUserListener((userId) => {
+  if (userId) db.applyAuthenticatedUser(userId)
+  else db.clearAuthenticatedUser()
+})
+
+subscribeSession(() => {
+  const status = getSessionSnapshot().status
+  if (status === 'authenticated') startAllModuleHydrations()
+  if (status === 'unauthenticated' || status === 'expired' || status === 'invalid') hydrationsForUser = ''
+})
+
+if (!identityApiUrl()) startAllModuleHydrations()
+else if (getSessionSnapshot().status === 'authenticated') startAllModuleHydrations()
 
 void db.purgeExpiredSalesReturnEvidence()
 

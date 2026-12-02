@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   canBootstrapFromRead,
   enqueueHydrate,
+  isInvalidSessionLoad,
   isLockContention,
   isPermissionDeniedLoad,
   reportLoadError,
@@ -125,6 +126,17 @@ test('permission-denied hydrations do not toast on unrelated pages', () => {
   assert.equal(isPermissionDeniedLoad('You do not have permission to view sales returns.'), true)
   assert.deepEqual(loads, ['Could not load manufacturing from the server.'])
   assert.deepEqual(saves, [])
+})
+
+test('invalid session hydrations do not toast and are not retried as lock contention', async () => {
+  const loads: string[] = []
+  reportLoadError(
+    { onError: () => undefined, onLoadError: (message) => loads.push(message) },
+    'The session is not valid.',
+  )
+  assert.equal(isInvalidSessionLoad({ code: 'UNAUTHORIZED', message: 'The session is not valid.' }), true)
+  assert.equal(isLockContention({ code: 'UNAUTHORIZED', message: 'The session is not valid.' }), false)
+  assert.deepEqual(loads, [])
 })
 
 test('withConflictRetry does not retry FORBIDDEN', async () => {

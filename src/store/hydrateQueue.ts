@@ -38,8 +38,15 @@ export function isPermissionDeniedLoad(message: string | undefined | null) {
   return /do not have permission/i.test(message || '')
 }
 
+export function isInvalidSessionLoad(error?: { code?: string; message?: string } | null) {
+  if (!error) return false
+  if (error.code !== 'UNAUTHORIZED') return false
+  return error.message === 'The session is not valid.' || /session is not valid/i.test(error.message || '')
+}
+
 export function reportLoadError(handlers: LoadErrorHandlers, message: string) {
   if (isPermissionDeniedLoad(message)) return
+  if (isInvalidSessionLoad({ code: 'UNAUTHORIZED', message })) return
   ;(handlers.onLoadError || handlers.onError)(message)
 }
 
