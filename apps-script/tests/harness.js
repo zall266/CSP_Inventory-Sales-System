@@ -376,6 +376,7 @@ export function attachAuthServices(backend, options = {}) {
     sheetRepository: sheets,
     now: options.now || backend.nowFn || (() => new Date()),
     skipLock: options.skipLock !== false,
+    wrapAuthRepository: options.wrapAuthRepository,
   })
   backend.authStore = authStore
   backend.auth = context.createAuthService({
@@ -387,6 +388,7 @@ export function attachAuthServices(backend, options = {}) {
     sheetRepository: sheets,
     driveStorage,
     authStore,
+    audit: options.audit,
   })
   backend.defaultActorId = options.defaultActorId || backend.defaultActorId || 'u-aina'
   backend._sessions = Object.create(null)

@@ -11,12 +11,20 @@ import {
   seedIdentity,
 } from './harness.js'
 
+function persistError(message) {
+  const error = new Error(message)
+  error.code = 'INTERNAL_ERROR'
+  error.expose = true
+  return error
+}
+
 function app(options = {}) {
-  const spreadsheet = createFakeSpreadsheet()
+  const properties = options.properties || authDevProperties()
+  const spreadsheet = options.spreadsheet || createFakeSpreadsheet({}, options.spreadsheetHooks || {})
   const drive = createFakeDrive('drive-id')
   const lockEvents = options.lockEvents || []
   const context = loadBackend({
-    PropertiesService: { getScriptProperties: () => options.properties || authDevProperties() },
+    PropertiesService: { getScriptProperties: () => properties },
     LockService: createNonReentrantScriptLock({
       events: lockEvents,
       state: options.lockState || { held: false },
@@ -29,6 +37,7 @@ function app(options = {}) {
         return { text, setMimeType() { return this } }
       },
     },
+    ...(options.globals || {}),
   })
   const sheets = context.createSheetRepository({ openSpreadsheet: () => spreadsheet })
   const driveStorage = context.createDriveStorage({
@@ -45,8 +54,14 @@ function app(options = {}) {
     idempotency: context.createIdempotencyService(sheets),
     foundation: context.createFoundationService(sheets),
     identity: context.createIdentityService({ sheetRepository: sheets, driveStorage }),
-  }, { defaultActorId: 'u-owner' })
+  }, {
+    defaultActorId: 'u-owner',
+    wrapAuthRepository: options.wrapAuthRepository,
+    audit: options.audit,
+    skipLock: options.skipLock,
+  })
   backend.lockEvents = lockEvents
+  backend.properties = properties
   return backend
 }
 
@@ -54,6 +69,14 @@ function empty(options = {}) {
   const backend = app(options)
   backend.foundation.initialize()
   return backend
+}
+
+function keyedEmpty(options = {}) {
+  return empty({
+    ...options,
+    globals: { crypto: {}, ...(options.globals || {}) },
+    skipLock: false,
+  })
 }
 
 function request(action, payload, extra = {}) {
@@ -356,12 +379,14 @@ test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
     password: created.secret,
   }, { anonymous: true })
   assert.equal(login.ok, true)
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'identity.reissueOwnerCredential']) {
     const authed = call(backend, action, ownerInput(), { sessionToken: login.data.token })
     assert.equal(authed.error.code, 'UNKNOWN_ACTION', action)
   }
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.bootstrapFirstOwner'], undefined)
+  assert.equal(backend.context.IDENTITY_ACTIONS['identity.reissueOwnerCredential'], undefined)
   assert.equal(backend.context.getActionAuthorization('identity.bootstrapFirstOwner'), null)
+  assert.equal(backend.context.getActionAuthorization('identity.reissueOwnerCredential'), null)
   assert.equal(backend.context.getActionAuthorization('auth.bootstrapOwner'), null)
 })
 
@@ -371,6 +396,288 @@ test('editor bootstrapFirstOwner entrypoint creates the same Owner', () => {
   assert.equal(result.ok, true)
   assert.equal(result.user.email, 'aina@coolslurppy.my')
   assert.equal(result.user.roleId, 'role-owner')
+})
+
+function faultingWrap(faults) {
+  return (repo) => {
+    const original = {
+      appendEvent: repo.appendEvent.bind(repo),
+      writeCredentials: repo.writeCredentials.bind(repo),
+      writeSessions: repo.writeSessions.bind(repo),
+    }
+    return Object.assign({}, repo, {
+      appendEvent(spreadsheet, record) {
+        if (faults.kdfAdvance && record.eventType === 'kdf_advance') {
+          faults.kdfAdvance = false
+          throw persistError('kdf_advance failed')
+        }
+        if (faults.credentialIssued && record.eventType === 'credential_issued') {
+          faults.credentialIssued = false
+          throw persistError('credential_issued failed')
+        }
+        return original.appendEvent(spreadsheet, record)
+      },
+      writeCredentials(spreadsheet, records) {
+        if (faults.writeCredentials) {
+          faults.writeCredentials = false
+          throw persistError('AuthCredentials write failed')
+        }
+        original.writeCredentials(spreadsheet, records)
+        if (faults.afterWriteCredentials) {
+          faults.afterWriteCredentials = false
+          throw persistError('AuthCredentials write completed then failed')
+        }
+      },
+      writeSessions(spreadsheet, records) {
+        if (faults.revokeSessions) {
+          faults.revokeSessions = false
+          throw persistError('session revocation failed')
+        }
+        return original.writeSessions(spreadsheet, records)
+      },
+    })
+  }
+}
+
+function kdfReasons(backend) {
+  return backend.authStore.readEvents()
+    .filter((item) => item.eventType === 'kdf_advance')
+    .map((item) => item.reason)
+}
+
+function activeCredentials(backend) {
+  return backend.authStore.readCredentials().filter((row) => row.status === 'active')
+}
+
+function identityUsers(backend) {
+  return backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: { actorUserId: 'u-owner' },
+  })
+}
+
+function seedUnrelatedRevoked(backend) {
+  backend.authStore.issueCredential({
+    userId: 'u-staff',
+    username: 'staff@coolslurppy.my',
+    createdBy: 'setup',
+  })
+  backend.authStore.revokeActiveCredentialsForUser('u-staff', 'seed')
+  backend.authStore.issueSession({ userId: 'u-staff' })
+  backend.authStore.revokeUserSessions('u-staff', 'seed')
+  return {
+    credential: backend.authStore.readCredentials().find((row) => row.userId === 'u-staff'),
+    session: backend.authStore.readSessions().find((row) => row.userId === 'u-staff'),
+  }
+}
+
+function assertUnrelatedPreserved(backend, unrelated) {
+  const credential = backend.authStore.readCredentials().find((row) => row.userId === 'u-staff')
+  const session = backend.authStore.readSessions().find((row) => row.userId === 'u-staff')
+  assert.equal(Boolean(credential), true)
+  assert.equal(credential.id, unrelated.credential.id)
+  assert.equal(credential.secretHash, unrelated.credential.secretHash)
+  assert.equal(credential.status, 'revoked')
+  assert.equal(Boolean(session), true)
+  assert.equal(session.id, unrelated.session.id)
+  assert.equal(session.tokenHash, unrelated.session.tokenHash)
+  assert.equal(Boolean(session.revokedAt), true)
+}
+
+function assertNoSecretInState(backend, secret, extra) {
+  if (!secret) return
+  assert.equal(sheetText(backend).includes(secret), false)
+  if (extra !== undefined) assert.equal(JSON.stringify(extra).includes(secret), false)
+}
+
+test('KDF advancement failure rolls back identity and does not reuse the counter', () => {
+  const properties = authDevProperties()
+  const setProperty = properties.setProperty.bind(properties)
+  let fail = false
+  properties.setProperty = (key, value) => {
+    const result = setProperty(key, value)
+    if (fail && key === 'AUTH_KDF_INITIALIZED') {
+      fail = false
+      throw persistError('KDF advancement failed')
+    }
+    return result
+  }
+  const backend = keyedEmpty({ properties })
+  const unrelated = seedUnrelatedRevoked(backend)
+  fail = true
+  const before = properties.getProperty('AUTH_KDF_COUNTER')
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  const leftover = backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: {},
+  })
+  assert.equal((leftover.data.users || []).length, 0)
+  assert.equal(activeCredentials(backend).length, 0)
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = backend.identity.bootstrapFirstOwner(ownerInput())
+  assert.equal(retry.ok, true)
+  assert.notEqual(properties.getProperty('AUTH_KDF_COUNTER'), before)
+  assert.equal(kdfReasons(backend).includes(properties.getProperty('AUTH_KDF_COUNTER')), true)
+  assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+  assertNoSecretInState(backend, retry.secret, failed)
+  assertUnrelatedPreserved(backend, unrelated)
+})
+
+test('AuthEvents kdf_advance failure rolls back identity and skips the used counter', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapAuthRepository: faultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  faults.kdfAdvance = true
+  const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(activeCredentials(backend).length, 0)
+  const leftover = backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: {},
+  })
+  assert.equal((leftover.data.users || []).length, 0)
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = backend.identity.bootstrapFirstOwner(ownerInput())
+  assert.equal(retry.ok, true)
+  assert.notEqual(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+  assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+  assertNoSecretInState(backend, retry.secret, failed)
+})
+
+test('AuthCredentials write failure rolls back identity and leaves no Owner credential', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapAuthRepository: faultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  faults.writeCredentials = true
+  const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(activeCredentials(backend).length, 0)
+  const leftover = backend.identity.dispatch({
+    v: 1, requestId: 'identity.get', action: 'identity.get', payload: {},
+  })
+  assert.equal((leftover.data.users || []).length, 0)
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = backend.identity.bootstrapFirstOwner(ownerInput())
+  assert.equal(retry.ok, true)
+  assert.notEqual(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+  assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+  assertNoSecretInState(backend, retry.secret, failed)
+})
+
+test('failure after AuthCredentials persist keeps Owner identity and does not leave an orphan', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapAuthRepository: faultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  faults.afterWriteCredentials = true
+  const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(failed.error.message.includes('Re-issue'), true)
+  const snapshot = identityUsers(backend)
+  assert.equal(snapshot.ok, true)
+  assert.equal(snapshot.data.users.length, 1)
+  assert.equal(snapshot.data.users[0].id, 'u-owner')
+  const active = activeCredentials(backend)
+  assert.equal(active.length, 1)
+  assert.equal(active[0].userId, 'u-owner')
+  assert.equal(active[0].algorithm, 'hmac-sha256')
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput({
+    email: 'second@coolslurppy.my',
+  })))
+  assert.equal(retry.error.code, 'CONFLICT')
+  assert.equal(identityUsers(backend).data.users.length, 1)
+  const recovered = backend.identity.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  assert.notEqual(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+  assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+  const login = call(backend, 'auth.login', {
+    email: 'aina@coolslurppy.my',
+    password: recovered.secret,
+  }, { anonymous: true })
+  assert.equal(login.ok, true, login.error && login.error.message)
+  assertNoSecretInState(backend, recovered.secret, failed)
+  assertUnrelatedPreserved(backend, unrelated)
+})
+
+test('session revocation failure after credential persist keeps Owner and preserves unrelated rows', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapAuthRepository: faultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  faults.revokeSessions = true
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(identityUsers(backend).data.users[0].id, 'u-owner')
+  assert.equal(activeCredentials(backend)[0].userId, 'u-owner')
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(retry.error.code, 'CONFLICT')
+  const recovered = backend.context.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  const login = call(backend, 'auth.login', {
+    email: 'aina@coolslurppy.my',
+    password: recovered.secret,
+  }, { anonymous: true })
+  assert.equal(login.ok, true)
+  assertNoSecretInState(backend, recovered.secret, failed)
+  assertUnrelatedPreserved(backend, unrelated)
+})
+
+test('credential_issued event failure keeps Owner credential and requires reissue, not bootstrap', () => {
+  const faults = {}
+  const backend = keyedEmpty({ wrapAuthRepository: faultingWrap(faults) })
+  const unrelated = seedUnrelatedRevoked(backend)
+  faults.credentialIssued = true
+  const before = backend.properties.getProperty('AUTH_KDF_COUNTER')
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(activeCredentials(backend)[0].userId, 'u-owner')
+  assert.equal(identityUsers(backend).data.users.length, 1)
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(retry.error.code, 'CONFLICT')
+  const recovered = backend.identity.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  assert.notEqual(backend.properties.getProperty('AUTH_KDF_COUNTER'), before)
+  assert.equal(new Set(kdfReasons(backend)).size, kdfReasons(backend).length)
+  assertNoSecretInState(backend, recovered.secret, failed)
+})
+
+test('identity audit failure after credential issuance keeps Owner and documents reissue recovery', () => {
+  const backend = keyedEmpty()
+  const realAudit = backend.context.createAuditService(backend.sheets)
+  let failAudit = true
+  backend.identity = backend.context.createIdentityService({
+    sheetRepository: backend.sheets,
+    driveStorage: backend.driveStorage,
+    authStore: backend.authStore,
+    audit: {
+      append(entry) {
+        if (failAudit && entry.action === 'identity.bootstrapFirstOwner') {
+          failAudit = false
+          throw persistError('identity audit failed')
+        }
+        return realAudit.append(entry)
+      },
+    },
+  })
+  const unrelated = seedUnrelatedRevoked(backend)
+  const failed = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(failed.error.code, 'INTERNAL_ERROR')
+  assert.equal(failed.error.message.includes('Re-issue'), true)
+  assert.equal(identityUsers(backend).data.users[0].id, 'u-owner')
+  assert.equal(activeCredentials(backend)[0].userId, 'u-owner')
+  assertUnrelatedPreserved(backend, unrelated)
+  const retry = catchError(() => backend.identity.bootstrapFirstOwner(ownerInput()))
+  assert.equal(retry.error.code, 'CONFLICT')
+  const recovered = backend.identity.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  const login = call(backend, 'auth.login', {
+    email: 'aina@coolslurppy.my',
+    password: recovered.secret,
+  }, { anonymous: true })
+  assert.equal(login.ok, true)
+  assertNoSecretInState(backend, recovered.secret, failed)
 })
 
 function isOwner(snapshot) {

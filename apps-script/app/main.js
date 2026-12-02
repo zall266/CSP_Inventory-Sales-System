@@ -113,3 +113,10 @@ function bootstrapFirstOwner(name, email) {
     : { name: name, email: email };
   return defaultBackend().identity.bootstrapFirstOwner(input);
 }
+
+// AUTH-3 recovery: Owner already exists but the bootstrap secret was not
+// returned. Do not re-run bootstrapFirstOwner. Copy the new secret from the
+// execution result. Do not log it.
+function reissueOwnerCredential() {
+  return defaultBackend().identity.reissueOwnerCredential();
+}
