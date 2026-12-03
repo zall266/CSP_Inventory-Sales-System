@@ -46,6 +46,23 @@ function cachedOwnerData(): AppData {
   } as unknown as AppData
 }
 
+test('getWorkspaceSnapshot is referentially stable for useSyncExternalStore', () => {
+  resetWorkspaceIsolationForTests()
+  configureWorkspaceIsolation({ apiUrl: () => 'https://script.example/exec', storage: memoryStorage() })
+  const first = getWorkspaceSnapshot()
+  const second = getWorkspaceSnapshot()
+  assert.equal(first, second)
+  beginWorkspaceForUser('u-staff')
+  const afterChange = getWorkspaceSnapshot()
+  assert.equal(afterChange === first, false)
+  assert.equal(getWorkspaceSnapshot(), afterChange)
+  resetWorkspaceIsolationForTests()
+  configureWorkspaceIsolation({ apiUrl: () => '', storage: memoryStorage() })
+  const proto = getWorkspaceSnapshot()
+  assert.equal(getWorkspaceSnapshot(), proto)
+  resetWorkspaceIsolationForTests()
+})
+
 test('prototype mode still loads and persists local business cache', () => {
   resetWorkspaceIsolationForTests()
   configureWorkspaceIsolation({ apiUrl: () => '', storage: memoryStorage() })
