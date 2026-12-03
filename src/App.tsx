@@ -1,5 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AuthGate } from '@/auth/AuthGate'
 import { AppLayout } from '@/components/layout/AppLayout'
+import { LoginPage } from '@/features/auth/LoginPage'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { PosPage } from '@/features/pos/PosPage'
 import { SalesPage } from '@/features/sales/SalesPage'
@@ -51,7 +53,9 @@ const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, '') || undefined
 export default function App() {
   return (
     <BrowserRouter basename={routerBasename}>
-      <Routes>
+      <AuthGate>
+        <Routes>
+        <Route path="/login" element={<LoginPage />} />
         <Route path="/print/quotation/:id" element={<QuotationPrintPage />} />
         <Route path="/print/invoice/:id" element={<InvoicePrintPage />} />
         <Route path="/print/delivery/:id" element={<DeliveryPrintPage />} />
@@ -152,7 +156,8 @@ export default function App() {
           <Route path="/tasks/:occurrenceId" element={<TaskDetailPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
-      </Routes>
+        </Routes>
+      </AuthGate>
     </BrowserRouter>
   )
 }

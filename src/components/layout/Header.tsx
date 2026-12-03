@@ -3,12 +3,14 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell,
   CalendarDays,
+  LogOut,
   Menu,
   Plus,
   Search,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react'
+import { isAuthRequired, logoutCurrentSession, useAuthSession } from '@/auth/useAuthSession'
 import { useApi, useStore } from '@/store/hooks'
 import { formatDate, initials } from '@/utils/format'
 import { headerDateLabels } from '@/utils/headerDates'
@@ -28,6 +30,10 @@ export function Header() {
   const searchRef = useRef<HTMLInputElement>(null)
   const dateLabels = headerDateLabels()
   const user = currentUser(state)
+  const auth = useAuthSession()
+  const displayUser = auth.user && auth.status === 'authenticated'
+    ? { ...user, name: auth.user.name || user.name, email: auth.user.email || user.email, roleId: auth.user.roleId || user.roleId }
+    : user
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -308,15 +314,40 @@ export function Header() {
         <span>Today · {dateLabels.today}</span>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 rounded-xl py-1 pl-1 pr-2" data-header-user>
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white">
-          {initials(user.name)}
+      {isAuthRequired() ? (
+        <Dropdown
+          trigger={
+            <button type="button" className="flex shrink-0 items-center gap-2 rounded-xl py-1 pl-1 pr-2 hover:bg-slate-50" data-header-user>
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white">
+                {initials(displayUser.name)}
+              </div>
+              <div className={isPos ? 'hidden text-left sm:block' : 'hidden text-left min-[1440px]:block'}>
+                <div className="truncate text-sm font-medium leading-4 text-slate-800">{displayUser.name}</div>
+                <div className="truncate text-[11px] text-slate-400">{displayRoleName(state, displayUser)}</div>
+              </div>
+            </button>
+          }
+        >
+          <MenuItem
+            icon={<LogOut size={16} />}
+            onClick={() => {
+              void logoutCurrentSession()
+            }}
+          >
+            Logout
+          </MenuItem>
+        </Dropdown>
+      ) : (
+        <div className="flex shrink-0 items-center gap-2 rounded-xl py-1 pl-1 pr-2" data-header-user>
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white">
+            {initials(user.name)}
+          </div>
+          <div className={isPos ? 'hidden text-left sm:block' : 'hidden text-left min-[1440px]:block'}>
+            <div className="truncate text-sm font-medium leading-4 text-slate-800">{user.name}</div>
+            <div className="truncate text-[11px] text-slate-400">{displayRoleName(state, user)}</div>
+          </div>
         </div>
-        <div className={isPos ? 'hidden text-left sm:block' : 'hidden text-left min-[1440px]:block'}>
-          <div className="truncate text-sm font-medium leading-4 text-slate-800">{user.name}</div>
-          <div className="truncate text-[11px] text-slate-400">{displayRoleName(state, user)}</div>
-        </div>
-      </div>
+      )}
     </header>
   )
 }

@@ -321,10 +321,8 @@ test('auth.login fails closed when the pepper is missing', () => {
   assert.equal(result.error.message.includes('pepper'), false)
 })
 
-test('AUTH-1 does not add a login route or store tokens in frontend localStorage', () => {
-  const appSource = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
+test('AUTH-1 does not store session tokens in frontend localStorage persistence', () => {
   const dbSource = fs.readFileSync(path.join(root, 'src/store/db.ts'), 'utf8')
-  assert.equal(appSource.includes('path="/login"'), false)
   assert.equal(dbSource.includes('sessionToken'), false)
   assert.equal(dbSource.includes('localStorage.setItem') && dbSource.includes('stockflow-prototype-v8'), true)
 })
