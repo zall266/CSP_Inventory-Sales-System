@@ -16,6 +16,12 @@ type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 let generation = 0
 let ownerUserId: string | null = null
 let status: WorkspaceStatus = 'idle'
+let cachedSnapshot: WorkspaceSnapshot = {
+  status: 'idle',
+  ready: false,
+  ownerUserId: null,
+  generation: 0,
+}
 const listeners = new Set<() => void>()
 let storageOverride: StorageLike | null = null
 let apiUrlOverride: (() => string) | null = null
@@ -53,7 +59,7 @@ export function subscribeWorkspace(listener: () => void) {
   }
 }
 
-export function getWorkspaceSnapshot(): WorkspaceSnapshot {
+function buildWorkspaceSnapshot(): WorkspaceSnapshot {
   if (!apiConfigured()) {
     return { status: 'prototype', ready: true, ownerUserId: null, generation }
   }
@@ -63,6 +69,20 @@ export function getWorkspaceSnapshot(): WorkspaceSnapshot {
     ownerUserId,
     generation,
   }
+}
+
+export function getWorkspaceSnapshot(): WorkspaceSnapshot {
+  const next = buildWorkspaceSnapshot()
+  if (
+    cachedSnapshot.status === next.status &&
+    cachedSnapshot.ready === next.ready &&
+    cachedSnapshot.ownerUserId === next.ownerUserId &&
+    cachedSnapshot.generation === next.generation
+  ) {
+    return cachedSnapshot
+  }
+  cachedSnapshot = next
+  return cachedSnapshot
 }
 
 export function workspaceGeneration() {
@@ -158,6 +178,12 @@ export function resetWorkspaceIsolationForTests() {
   generation = 0
   ownerUserId = null
   status = 'idle'
+  cachedSnapshot = {
+    status: 'idle',
+    ready: false,
+    ownerUserId: null,
+    generation: 0,
+  }
   storageOverride = null
   apiUrlOverride = null
   listeners.clear()
