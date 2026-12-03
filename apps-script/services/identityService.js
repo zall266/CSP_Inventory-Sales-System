@@ -1,5 +1,6 @@
 // Module 1 identity writes. AUTH-2 requires a session on every identity
-// action except the public allowlist (auth.login, system.health, system.ping).
+// action except the public allowlist (auth.login, auth.register,
+// auth.forgotPassword, auth.resetPassword, system.health, system.ping).
 // Every identity snapshot response is filtered: users.view, roles.view, and
 // settings.view each unlock only their slice. Bank details stay behind
 // settings.view. Mutation responses use the same filter as identity.get.
@@ -16,6 +17,8 @@ var IDENTITY_ACTIONS = {
   'users.list': true,
   'users.create': true,
   'users.update': true,
+  'users.approve': true,
+  'users.reject': true,
   'roles.create': true,
   'roles.update': true,
   'roles.setStatus': true,
@@ -38,6 +41,7 @@ function createIdentityService(deps) {
   }
   var audit = deps.audit || createAuditService(sheets);
   var authStore = deps.authStore;
+  var mail = createAuthMail({ sendMail: deps && deps.sendMail });
 
   function canHandle(action) {
     return Boolean(IDENTITY_ACTIONS[action]);
@@ -377,7 +381,15 @@ function createIdentityService(deps) {
     var nextDepartmentId = patch.departmentId !== undefined ? text(patch.departmentId) : target.departmentId;
     var nextStatus = patch.status !== undefined ? text(patch.status) : target.status;
     if (!nextName || !nextEmail) throw appError('VALIDATION_ERROR', 'Name and email are required');
-    if (nextStatus !== 'active' && nextStatus !== 'inactive') throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    if (target.status === 'pending' || target.status === 'rejected') {
+      throw appError('VALIDATION_ERROR', 'Pending registrations must be approved or rejected.');
+    }
+    if (nextStatus !== 'active' && nextStatus !== 'inactive' && nextStatus !== 'suspended') {
+      throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    }
+    if (nextStatus === 'pending' || nextStatus === 'rejected') {
+      throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    }
     if (snapshot.users.some(function (item) { return item.id !== target.id && item.email === nextEmail; })) {
       throw appError('VALIDATION_ERROR', 'Email already in use');
     }
@@ -390,7 +402,7 @@ function createIdentityService(deps) {
     if (!nextDepartment || (nextDepartment.status !== 'active' && nextDepartmentId !== target.departmentId)) {
       throw appError('VALIDATION_ERROR', 'Department is required');
     }
-    if (nextStatus !== target.status && nextStatus === 'inactive' && !canDeactivateUser(snapshot, actor, target)) {
+    if (nextStatus !== target.status && (nextStatus === 'inactive' || nextStatus === 'suspended') && !canDeactivateUser(snapshot, actor, target)) {
       throw appError('FORBIDDEN', 'You cannot deactivate this user.');
     }
     if (nextStatus === 'inactive' && isOwnerUser(snapshot, target) && !isOwnerUser(snapshot, actor)) {
@@ -436,6 +448,113 @@ function createIdentityService(deps) {
       userId: actor.id, action: 'users.update', entityType: 'user', entityId: target.id,
       reference: nextEmail, before: target.name, after: nextName, requestId: requestId
     });
+    if (target.status === 'active' && nextStatus !== 'active' && authStore && typeof authStore.revokeUserSessions === 'function') {
+      authStore.revokeUserSessions(target.id, nextStatus === 'suspended' ? 'suspended' : 'deactivated');
+    }
+    return load(spreadsheet);
+  }
+
+  function requireOwnerActor(snapshot, actorUserId, message) {
+    var actor = requireActor(snapshot, actorUserId, message);
+    if (!isOwnerUser(snapshot, actor)) throw appError('FORBIDDEN', message);
+    return actor;
+  }
+
+  function approveUser(spreadsheet, payload, requestId) {
+    var snapshot = requireReady(load(spreadsheet));
+    var actor = requireOwnerActor(snapshot, payload.actorUserId, 'Only the Owner can approve registrations.');
+    var target = findUser(snapshot, text(payload.id));
+    if (!target) throw appError('NOT_FOUND', 'User was not found.');
+    if (text(target.status) !== 'pending') throw appError('VALIDATION_ERROR', 'That registration is not pending.');
+    var role = roleById(snapshot, payload.roleId);
+    if (!role || role.status !== 'active') throw appError('VALIDATION_ERROR', 'Role not found');
+    if (isOwnerRole(role)) throw appError('FORBIDDEN', 'You cannot assign that role.');
+    var department = findDepartment(snapshot, payload.departmentId);
+    if (!department || department.status !== 'active') throw appError('VALIDATION_ERROR', 'Department is required');
+    if (!authStore || typeof authStore.issueCredential !== 'function') {
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    var issued;
+    try {
+      issued = authStore.issueCredential({
+        userId: target.id,
+        username: target.email,
+        createdBy: actor.id,
+        requestId: requestId
+      });
+    } catch (error) {
+      if (error && error.expose && (error.code === 'CONFLICT' || error.code === 'INTERNAL_ERROR' || error.code === 'VALIDATION_ERROR')) {
+        throw error;
+      }
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    try {
+      mail.send({
+        to: target.email,
+        subject: 'Your ' + text(snapshot.settings && snapshot.settings.businessName || 'StockFlow') + ' sign-in password',
+        body: authPasswordEmailBody(target.name, issued.plaintext, snapshot.settings && snapshot.settings.businessName)
+      });
+    } catch (error) {
+      if (typeof authStore.revokeActiveCredentialsForUser === 'function') {
+        authStore.revokeActiveCredentialsForUser(target.id, 'email_failed');
+      }
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    issued.plaintext = '';
+    var stamp = nowIso();
+    var users = snapshot.users.map(function (item) {
+      if (item.id !== target.id) return item;
+      return {
+        id: item.id,
+        name: item.name,
+        email: item.email,
+        roleId: role.id,
+        role: role.legacyRole,
+        departmentId: department.id,
+        status: 'active',
+        lastLogin: item.lastLogin,
+        createdAt: item.createdAt,
+        updatedAt: stamp
+      };
+    });
+    var logs = [
+      userLog(actor, 'user_approved', target.id, target.name, 'status', 'pending', 'active'),
+      userLog(actor, 'role_changed', target.id, target.name, 'role', '', role.name),
+      userLog(actor, 'department_changed', target.id, target.name, 'department', '', department.name)
+    ];
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, logs.concat(snapshot.userAuditLogs));
+    systemAudit(spreadsheet, {
+      userId: actor.id, action: 'users.approve', entityType: 'user', entityId: target.id,
+      reference: target.email, before: 'pending', after: role.name + ' · ' + department.name, requestId: requestId
+    });
+    return load(spreadsheet);
+  }
+
+  function rejectUser(spreadsheet, payload, requestId) {
+    var snapshot = requireReady(load(spreadsheet));
+    var actor = requireOwnerActor(snapshot, payload.actorUserId, 'Only the Owner can reject registrations.');
+    var target = findUser(snapshot, text(payload.id));
+    if (!target) throw appError('NOT_FOUND', 'User was not found.');
+    if (text(target.status) !== 'pending') throw appError('VALIDATION_ERROR', 'That registration is not pending.');
+    var stamp = nowIso();
+    var users = snapshot.users.map(function (item) {
+      if (item.id !== target.id) return item;
+      return Object.assign({}, item, { status: 'rejected', updatedAt: stamp });
+    });
+    var log = userLog(actor, 'user_rejected', target.id, target.name, 'status', 'pending', 'rejected');
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, [log].concat(snapshot.userAuditLogs));
+    systemAudit(spreadsheet, {
+      userId: actor.id, action: 'users.reject', entityType: 'user', entityId: target.id,
+      reference: target.email, before: 'pending', after: 'rejected', requestId: requestId
+    });
+    if (authStore && typeof authStore.revokeUserSessions === 'function') {
+      authStore.revokeUserSessions(target.id, 'rejected');
+    }
+    if (authStore && typeof authStore.revokeActiveCredentialsForUser === 'function') {
+      authStore.revokeActiveCredentialsForUser(target.id, 'rejected');
+    }
     return load(spreadsheet);
   }
 
@@ -700,6 +819,8 @@ function createIdentityService(deps) {
       if (action === 'identity.bootstrap') result = bootstrap(spreadsheet, payload, requestId);
       else if (action === 'users.create') result = createUser(spreadsheet, payload, requestId);
       else if (action === 'users.update') result = updateUser(spreadsheet, payload, requestId);
+      else if (action === 'users.approve') result = approveUser(spreadsheet, payload, requestId);
+      else if (action === 'users.reject') result = rejectUser(spreadsheet, payload, requestId);
       else if (action === 'roles.create') result = createRole(spreadsheet, payload, requestId);
       else if (action === 'roles.update') result = updateRole(spreadsheet, payload, requestId);
       else if (action === 'roles.setStatus') result = setRoleStatus(spreadsheet, payload, requestId);

@@ -38,7 +38,7 @@ export type ShortProductionReason =
 export type PickingKind = 'raw' | 'balance'
 export type WastageKind = 'material' | 'process_loss' | 'damaged_fg' | 'yield_variance'
 export type UserRole = 'owner' | 'admin' | 'manager' | 'staff' | 'cashier' | 'warehouse'
-export type UserStatus = 'active' | 'inactive'
+export type UserStatus = 'active' | 'inactive' | 'pending' | 'rejected' | 'suspended'
 export type ExpenseCategory =
   | 'Rent'
   | 'Utilities'
@@ -1201,6 +1201,9 @@ export type User = {
 export type UserAuditAction =
   | 'user_created'
   | 'user_updated'
+  | 'user_registered'
+  | 'user_approved'
+  | 'user_rejected'
   | 'role_changed'
   | 'department_changed'
   | 'user_deactivated'

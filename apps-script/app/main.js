@@ -2,6 +2,7 @@ function defaultBackend() {
   var sheets = createSheetRepository();
   var drive = createDriveStorage();
   var authStore = createAuthStore({ sheetRepository: sheets });
+  var mail = createAuthMail({});
   return {
     sheets: sheets,
     drive: drive,
@@ -12,12 +13,14 @@ function defaultBackend() {
     auth: createAuthService({
       sheetRepository: sheets,
       driveStorage: drive,
-      authStore: authStore
+      authStore: authStore,
+      sendMail: mail.send
     }),
     identity: createIdentityService({
       sheetRepository: sheets,
       driveStorage: drive,
-      authStore: authStore
+      authStore: authStore,
+      sendMail: mail.send
     }),
     masters: createMasterService({ sheetRepository: sheets }),
     products: createProductService({ sheetRepository: sheets, driveStorage: drive }),

@@ -36,6 +36,9 @@ var ACTION_AUTHORIZATION = {
   'auth.login': authPublic(),
   'auth.logout': authSessionOnly(),
   'auth.session': authSessionOnly(),
+  'auth.register': authPublic(),
+  'auth.forgotPassword': authPublic(),
+  'auth.resetPassword': authPublic(),
 
   'identity.get': authSessionOnly(),
   'identity.bootstrap': authOwnerOnly(),
@@ -44,6 +47,8 @@ var ACTION_AUTHORIZATION = {
   'users.list': authPermission('users.view'),
   'users.create': authPermission('users.create'),
   'users.update': authPermission(['users.edit', 'users.role.change', 'users.deactivate']),
+  'users.approve': authOwnerOnly(),
+  'users.reject': authOwnerOnly(),
   'roles.create': authPermission('roles.create'),
   'roles.update': authPermission('roles.edit'),
   'roles.setStatus': authPermission(['roles.deactivate', 'roles.edit']),

@@ -44,12 +44,24 @@ var AUTH_LOGIN_ATTEMPT_HEADERS = [
   'updatedAt'
 ];
 
+var AUTH_RESET_TOKEN_HEADERS = [
+  'id',
+  'userId',
+  'emailHash',
+  'tokenHash',
+  'createdAt',
+  'expiresAt',
+  'consumedAt',
+  'requestId'
+];
+
 function createAuthRepository(sheetRepository) {
   function ensure(spreadsheet) {
     sheetRepository.ensureSheet(spreadsheet, 'AuthCredentials', AUTH_CREDENTIAL_HEADERS);
     sheetRepository.ensureSheet(spreadsheet, 'AuthSessions', AUTH_SESSION_HEADERS);
     sheetRepository.ensureSheet(spreadsheet, 'AuthEvents', AUTH_EVENT_HEADERS);
     sheetRepository.ensureSheet(spreadsheet, 'AuthLoginAttempts', AUTH_LOGIN_ATTEMPT_HEADERS);
+    sheetRepository.ensureSheet(spreadsheet, 'AuthResetTokens', AUTH_RESET_TOKEN_HEADERS);
   }
 
   function sheet(spreadsheet, name) {
@@ -174,12 +186,37 @@ function createAuthRepository(sheetRepository) {
     sheetRepository.replaceObjects(sheet(spreadsheet, 'AuthLoginAttempts'), records);
   }
 
+  function mapResetToken(record) {
+    return {
+      id: String(record.id || ''),
+      userId: String(record.userId || ''),
+      emailHash: String(record.emailHash || ''),
+      tokenHash: String(record.tokenHash || ''),
+      createdAt: String(record.createdAt || ''),
+      expiresAt: String(record.expiresAt || ''),
+      consumedAt: String(record.consumedAt || ''),
+      requestId: String(record.requestId || '')
+    };
+  }
+
+  function readResetTokens(spreadsheet) {
+    ensure(spreadsheet);
+    return sheetRepository.readObjects(sheet(spreadsheet, 'AuthResetTokens')).map(mapResetToken);
+  }
+
+  function writeResetTokens(spreadsheet, records) {
+    ensure(spreadsheet);
+    records.forEach(assertNoSecret);
+    sheetRepository.replaceObjects(sheet(spreadsheet, 'AuthResetTokens'), records);
+  }
+
   return {
     headers: {
       credentials: AUTH_CREDENTIAL_HEADERS,
       sessions: AUTH_SESSION_HEADERS,
       events: AUTH_EVENT_HEADERS,
-      loginAttempts: AUTH_LOGIN_ATTEMPT_HEADERS
+      loginAttempts: AUTH_LOGIN_ATTEMPT_HEADERS,
+      resetTokens: AUTH_RESET_TOKEN_HEADERS
     },
     ensure: ensure,
     readCredentials: readCredentials,
@@ -189,6 +226,8 @@ function createAuthRepository(sheetRepository) {
     appendEvent: appendEvent,
     readEvents: readEvents,
     readLoginAttempts: readLoginAttempts,
-    writeLoginAttempts: writeLoginAttempts
+    writeLoginAttempts: writeLoginAttempts,
+    readResetTokens: readResetTokens,
+    writeResetTokens: writeResetTokens
   };
 }

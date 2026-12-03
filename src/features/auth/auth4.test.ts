@@ -137,13 +137,12 @@ test('Owner, Supervisor, and Staff visibility still use the existing permission 
   assert.equal(hasPermission(staff, 'roles.permissions.manage'), false)
 })
 
-test('AUTH-4 does not introduce public registration or Owner bootstrap endpoints', () => {
+test('AUTH-4 does not introduce Owner bootstrap endpoints', () => {
   const login = read('features/auth/LoginPage.tsx')
   const session = read('auth/session.ts')
   const api = read('api/identityApi.ts')
   const app = read('App.tsx')
   for (const source of [login, session, api, app]) {
-    assert.equal(source.includes('auth.register'), false)
     assert.equal(source.includes('bootstrapFirstOwner'), false)
     assert.equal(source.includes('reissueOwnerCredential'), false)
   }

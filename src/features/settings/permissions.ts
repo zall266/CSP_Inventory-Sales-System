@@ -463,7 +463,7 @@ export function roleName(state: AppState, roleId: string | undefined) {
 }
 
 export function displayRoleName(state: AppState, user: User) {
-  return roleById(state, user.roleId)?.name ?? user.role
+  return roleById(state, user.roleId)?.name ?? (user.role || (user.status === 'pending' ? 'Pending' : 'Unassigned'))
 }
 
 export function isOwnerRole(role: Role | undefined) {

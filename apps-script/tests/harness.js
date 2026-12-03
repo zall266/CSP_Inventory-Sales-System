@@ -19,6 +19,7 @@ const files = [
   'auth/boundary.js',
   'auth/actionPermissions.js',
   'auth/crypto.js',
+  'auth/mail.js',
   'repositories/sheetRepository.js',
   'repositories/authRepository.js',
   'repositories/auditRepository.js',
@@ -372,6 +373,9 @@ export function attachAuthServices(backend, options = {}) {
     })
     backend.driveStorage = driveStorage
   }
+  const mailbox = options.mailbox || backend.mailbox || []
+  backend.mailbox = mailbox
+  const sendMail = options.sendMail || ((message) => { mailbox.push(message) })
   const authStore = context.createAuthStore({
     sheetRepository: sheets,
     now: options.now || backend.nowFn || (() => new Date()),
@@ -383,6 +387,7 @@ export function attachAuthServices(backend, options = {}) {
     sheetRepository: sheets,
     driveStorage,
     authStore,
+    sendMail,
   })
   backend.identity = context.createIdentityService({
     sheetRepository: sheets,
@@ -390,6 +395,7 @@ export function attachAuthServices(backend, options = {}) {
     authStore,
     audit: options.audit,
     wrapIdentityRepository: options.wrapIdentityRepository,
+    sendMail,
   })
   backend.defaultActorId = options.defaultActorId || backend.defaultActorId || 'u-aina'
   backend._sessions = Object.create(null)

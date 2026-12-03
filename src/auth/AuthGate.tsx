@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useSyncExternalStore } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { brand } from '@/brand'
-import { AUTH_SESSION_NETWORK_MESSAGE } from '@/auth/loginForm'
+import { AUTH_SESSION_NETWORK_MESSAGE, isPublicAuthPath } from '@/auth/loginForm'
 import { restoreSession, retryRestoreSession } from '@/auth/session'
 import { isAuthRequired, useAuthSession } from '@/auth/useAuthSession'
 import { getWorkspaceSnapshot, subscribeWorkspace } from '@/store/workspaceIsolation'
@@ -50,7 +50,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const workspace = useWorkspaceGate()
   const location = useLocation()
   const required = isAuthRequired()
-  const onLogin = location.pathname === '/login'
+  const onPublicAuth = isPublicAuthPath(location.pathname)
 
   useEffect(() => {
     if (!required) return
@@ -68,7 +68,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   if (auth.status !== 'authenticated') {
-    if (onLogin) return children
+    if (onPublicAuth) return children
     return <Navigate to="/login" replace />
   }
 
@@ -76,7 +76,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return <SessionSplash message="Loading your workspace…" />
   }
 
-  if (onLogin) {
+  if (onPublicAuth) {
     return <Navigate to="/" replace />
   }
 
