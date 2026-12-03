@@ -9,6 +9,7 @@ type SyncOptions = {
   settings: () => Settings
   onError: (message: string) => void
   onLoadError?: (message: string) => void
+  onSettled?: (ok: boolean) => void
 }
 
 let options: SyncOptions | null = null
@@ -39,6 +40,7 @@ export function startIdentityHydration(next: SyncOptions) {
   options = next
   const seen = epoch
   void enqueueHydrate(async () => {
+    let ok = false
     try {
       const loaded = await hydrateRead(postIdentityAction, 'identity.get', {})
       if (epoch !== seen) return
@@ -58,13 +60,21 @@ export function startIdentityHydration(next: SyncOptions) {
         })
         if (epoch !== seen || !boot.ok) return
         const slice = sliceFrom(boot.data)
-        if (slice) applyServerSlice(slice)
+        if (slice) {
+          applyServerSlice(slice)
+          ok = true
+        }
         return
       }
       const slice = sliceFrom(loaded.data as Parameters<typeof sliceFrom>[0])
-      if (slice) applyServerSlice(slice)
+      if (slice) {
+        applyServerSlice(slice)
+        ok = true
+      }
     } catch {
       reportLoadError(next, 'Could not load identity from the server.')
+    } finally {
+      if (epoch === seen) next.onSettled?.(ok)
     }
   })
 }

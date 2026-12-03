@@ -4,6 +4,12 @@ export const AUTH_LOGOUT_UNCONFIRMED_MESSAGE =
   'Signed out on this device. The server could not confirm the session was revoked.'
 export const AUTH_SESSION_EXPIRED_MESSAGE = 'Your session expired. Sign in again.'
 export const AUTH_SESSION_INVALID_MESSAGE = 'Your session is no longer valid. Sign in again.'
+export const AUTH_SESSION_NETWORK_MESSAGE =
+  'Could not reach the server. Check your connection and try again.'
+
+export function isRecoverableSessionError(error: { code?: string } | null | undefined) {
+  return error?.code === 'NETWORK_ERROR' || error?.code === 'INVALID_RESPONSE'
+}
 
 export function validateLoginInput(email: string, password: string) {
   if (!email.trim()) return 'Enter your email.'

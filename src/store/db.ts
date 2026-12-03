@@ -1,6 +1,17 @@
 import { identityApiUrl, postIdentityAction } from '@/api/identityApi'
 import { getSessionSnapshot, setAuthenticatedUserListener, subscribeSession } from '@/auth/session'
 import { createSeedData, CURRENT_USER } from '@/data/seed'
+import {
+  beginWorkspaceForUser,
+  clearPersistedBusinessCache,
+  isolateWorkspace,
+  isolatedAppData,
+  markWorkspaceFailed,
+  markWorkspaceReady,
+  shouldLoadPersistedBusinessCache,
+  shouldPersistBusinessCache,
+  workspaceGeneration,
+} from '@/store/workspaceIsolation'
 import { queueIdentityWrite, queueSettingsPatch, startIdentityHydration } from '@/store/identitySync'
 import { queueMasterWrite, startMasterHydration } from '@/store/masterSync'
 import { queueProductWrite, startProductHydration } from '@/store/productSync'
@@ -306,6 +317,7 @@ function cloneData(data: AppData): AppData {
 }
 
 function loadPersisted(): { data: AppData; currentUserId?: string } | null {
+  if (!shouldLoadPersistedBusinessCache()) return null
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return null
@@ -321,6 +333,7 @@ function loadPersisted(): { data: AppData; currentUserId?: string } | null {
 let lastPersistFailed = false
 
 function persist(data: AppData) {
+  if (!shouldPersistBusinessCache()) return
   try {
     const { ui: _ignored, ...rest } = data as AppData & { ui?: UiState }
     localStorage.setItem(
@@ -468,6 +481,7 @@ let state: AppState = {
 }
 
 const listeners = new Set<() => void>()
+let hydrationsForUser = ''
 
 function emit() {
   persist(state)
@@ -477,6 +491,47 @@ function emit() {
 function setData(patch: Partial<AppData>) {
   state = { ...state, ...patch }
   emit()
+}
+
+function applyHydratedSlice(gen: number, patch: Partial<AppData>) {
+  if (identityApiUrl() && gen !== workspaceGeneration()) return
+  setData(patch)
+}
+
+function isolateLocalWorkspace(userId: string) {
+  if (!identityApiUrl()) {
+    isolateWorkspace()
+    return workspaceGeneration()
+  }
+  clearPersistedBusinessCache()
+  const gen = beginWorkspaceForUser(userId)
+  const isolated = isolatedAppData(hydrateData(cloneData(seed)))
+  state = {
+    ...isolated,
+    ui: {
+      ...defaultUi(),
+      toasts: [],
+      currentUserId: userId || '',
+    },
+  }
+  listeners.forEach((listener) => listener())
+  return gen
+}
+
+function clearLocalBusinessWorkspace() {
+  hydrationsForUser = ''
+  isolateWorkspace()
+  if (!identityApiUrl()) return
+  const isolated = isolatedAppData(hydrateData(cloneData(seed)))
+  state = {
+    ...isolated,
+    ui: {
+      ...defaultUi(),
+      toasts: [],
+      currentUserId: '',
+    },
+  }
+  listeners.forEach((listener) => listener())
 }
 
 function setUi(patch: Partial<UiState>) {
@@ -10206,22 +10261,22 @@ export const db = {
   },
 }
 
-let hydrationsForUser = ''
-
 function startAllModuleHydrations() {
   const sessionUserId = getSessionSnapshot().user?.id || ''
   if (identityApiUrl()) {
     if (!sessionUserId || hydrationsForUser === sessionUserId) return
     hydrationsForUser = sessionUserId
+    isolateLocalWorkspace(sessionUserId)
   } else if (hydrationsForUser) {
     return
   } else {
     hydrationsForUser = '*'
   }
+  const gen = workspaceGeneration()
 
 startIdentityHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       users: slice.users,
       roles: slice.roles,
       departments: slice.departments,
@@ -10237,11 +10292,15 @@ startIdentityHydration({
   onLoadError(message) {
     toast('Could not load from the server', message, 'danger')
   },
+  onSettled(ok) {
+    if (ok) markWorkspaceReady(sessionUserId, gen)
+    else markWorkspaceFailed(sessionUserId, gen)
+  },
 })
 
 startMasterHydration({
   apply(slice) {
-    setData({ warehouses: slice.warehouses, categories: slice.categories })
+    applyHydratedSlice(gen, { warehouses: slice.warehouses, categories: slice.categories })
   },
   actorId: () => currentUser(state).id,
   onError(message) {
@@ -10258,7 +10317,7 @@ startMasterHydration({
 
 startPartyHydration({
   apply(slice) {
-    setData(slice)
+    applyHydratedSlice(gen, slice)
   },
   actorId: () => currentUser(state).id,
   onError(message) {
@@ -10294,7 +10353,7 @@ startProductHydration({
           return { ...product, costPrice: current.costPrice, costSource: current.costSource }
         })
       : slice.products
-    setData({ products })
+    applyHydratedSlice(gen, { products })
   },
   actorId: () => currentUser(state).id,
   onError(message) {
@@ -10322,7 +10381,7 @@ startProductHydration({
 
 startInventoryHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       inventory: slice.inventory,
       stockMovements: slice.stockMovements,
       ...(slice.stockOrders ? { stockOrders: slice.stockOrders } : {}),
@@ -10358,7 +10417,7 @@ startInventoryHydration({
 
 startReceivingHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       receivings: slice.receivings,
       stockOrders: slice.stockOrders,
       ...(slice.inventory ? { inventory: slice.inventory } : {}),
@@ -10390,7 +10449,7 @@ startReceivingHydration({
 
 startWarehouseHydration({
   apply(slice) {
-    setData(slice)
+    applyHydratedSlice(gen, slice)
   },
   actorId: () => currentUser(state).id,
   onError(message) {
@@ -10418,7 +10477,7 @@ startWarehouseHydration({
 
 startOpeningBalanceHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       openingBalances: slice.openingBalances,
       ...(slice.inventory ? { inventory: slice.inventory } : {}),
       ...(slice.stockMovements ? { stockMovements: slice.stockMovements } : {}),
@@ -10451,7 +10510,7 @@ startOpeningBalanceHydration({
 
 startHalalHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       manufacturers: slice.manufacturers,
       halalCertificates: slice.halalCertificates,
       halalCompliances: slice.halalCompliances,
@@ -10479,7 +10538,7 @@ startHalalHydration({
 
 startTaskHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       staffTaskCategories: slice.staffTaskCategories,
       staffTasks: slice.staffTasks,
       staffTaskOccurrences: slice.staffTaskOccurrences,
@@ -10513,7 +10572,7 @@ startTaskHydration({
 
 startExpenseHydration({
   apply(slice) {
-    setData({ expenses: slice.expenses })
+    applyHydratedSlice(gen, { expenses: slice.expenses })
   },
   actorId: () => currentUser(state).id,
   onError(message) {
@@ -10531,7 +10590,7 @@ startExpenseHydration({
 
 startDispatchHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       vehicles: slice.vehicles,
       dispatches: slice.dispatches,
       inspectionGroups: slice.inspectionGroups,
@@ -10568,7 +10627,7 @@ startDispatchHydration({
 
 startSalesImportHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       salesImportAccounts: slice.salesImportAccounts,
       salesImportBatches: slice.salesImportBatches,
       salesImportFiles: slice.salesImportFiles,
@@ -10619,7 +10678,7 @@ startSalesImportHydration({
 
 startSalesReturnHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       salesReturns: hydrateSalesReturns(slice.salesReturns),
       returnSources: slice.returnSources,
       returnReasons: slice.returnReasons,
@@ -10660,7 +10719,7 @@ startSalesReturnHydration({
 
 startSalesHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       sales: slice.sales,
       quotations: slice.quotations,
       deliveryOrders: slice.deliveryOrders,
@@ -10711,7 +10770,7 @@ startSalesHydration({
 
 startPurchaseHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       purchases: slice.purchases,
       purchaseReturns: slice.purchaseReturns,
       payments: slice.payments,
@@ -10752,7 +10811,7 @@ startPurchaseHydration({
 
 startManufacturingHydration({
   apply(slice) {
-    setData({
+    applyHydratedSlice(gen, {
       packingAssemblies: slice.packingAssemblies,
       productionOrders: slice.productionOrders,
       batches: slice.batches,
@@ -10799,9 +10858,10 @@ startManufacturingHydration({
 
 startBomHydration({
   apply(slice) {
+    if (identityApiUrl() && gen !== workspaceGeneration()) return
     markBomCostsReady()
     const costs = new Map(slice.productCosts.map((row) => [row.id, row]))
-    setData({
+    applyHydratedSlice(gen, {
       boms: hydrateBoms(slice.boms),
       products: state.products.map((product) => {
         const cost = costs.get(product.id)
@@ -10838,7 +10898,9 @@ setAuthenticatedUserListener((userId) => {
 subscribeSession(() => {
   const status = getSessionSnapshot().status
   if (status === 'authenticated') startAllModuleHydrations()
-  if (status === 'unauthenticated' || status === 'expired' || status === 'invalid') hydrationsForUser = ''
+  if (status === 'unauthenticated' || status === 'expired' || status === 'invalid') {
+    clearLocalBusinessWorkspace()
+  }
 })
 
 if (!identityApiUrl()) startAllModuleHydrations()

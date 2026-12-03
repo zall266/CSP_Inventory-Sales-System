@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   AUTH_GENERIC_LOGIN_MESSAGE,
   AUTH_GENERIC_SESSION_MESSAGE,
+  AUTH_SESSION_NETWORK_MESSAGE,
   validateLoginInput,
 } from './loginForm.ts'
 import {
@@ -265,6 +266,66 @@ test('old tokens are not treated as valid after confirmed logout', async () => {
     assert.equal(getSessionToken(), '')
     handleUnauthorizedAction('identity.get')
     assert.equal(getSessionSnapshot().status, 'unauthenticated')
+  })
+})
+
+test('network failure during session restoration keeps the token and is retryable', async () => {
+  let calls = 0
+  await withAuth(async () => {
+    calls += 1
+    if (calls === 1) {
+      return { ok: false, error: { code: 'NETWORK_ERROR', message: AUTH_SESSION_NETWORK_MESSAGE } }
+    }
+    return { ok: true, data: { sessionId: 'sess-1', user: owner } }
+  }, async () => {
+    setSessionToken('tok-live-owner')
+    const first = await restoreSession()
+    assert.equal(first.status, 'network-error')
+    assert.equal(first.user, null)
+    assert.equal(getSessionToken(), 'tok-live-owner')
+    assert.equal(['authenticated', 'unauthenticated'].includes(first.status), false)
+
+    const second = await restoreSession()
+    assert.equal(second.status, 'authenticated')
+    assert.equal(second.user?.id, 'u-owner')
+    assert.equal(getSessionToken(), 'tok-live-owner')
+    assert.equal(calls, 2)
+  })
+})
+
+test('invalid session still clears the token after a network retry path', async () => {
+  await withAuth(async () => ({
+    ok: false,
+    error: { code: 'UNAUTHORIZED', message: AUTH_GENERIC_SESSION_MESSAGE },
+  }), async () => {
+    setSessionToken('tok-revoked')
+    const snap = await restoreSession()
+    assert.equal(snap.status, 'expired')
+    assert.equal(getSessionToken(), '')
+    assert.equal(snap.user, null)
+  })
+})
+
+test('retry does not create duplicate session requests while one is in flight', async () => {
+  let calls = 0
+  let release: ((value: Envelope) => void) | undefined
+  await withAuth(async () => {
+    calls += 1
+    return new Promise((resolve) => {
+      release = resolve
+    })
+  }, async () => {
+    setSessionToken('tok-live-owner')
+    const first = restoreSession()
+    const second = restoreSession()
+    await Promise.resolve()
+    assert.equal(calls, 1)
+    release?.({ ok: false, error: { code: 'INVALID_RESPONSE', message: 'The server returned an invalid response.' } })
+    const [a, b] = await Promise.all([first, second])
+    assert.equal(a.status, 'network-error')
+    assert.equal(b.status, 'network-error')
+    assert.equal(getSessionToken(), 'tok-live-owner')
+    assert.equal(calls, 1)
   })
 })
 

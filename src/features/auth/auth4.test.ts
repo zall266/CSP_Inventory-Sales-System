@@ -79,6 +79,7 @@ test('AUTH-4 session token lives in sessionStorage and is attached by the API cl
   assert.equal(session.includes('expired'), true)
   assert.equal(session.includes('invalid'), true)
   assert.equal(session.includes('logging-out'), true)
+  assert.equal(session.includes('network-error'), true)
 })
 
 test('AUTH-4 does not render protected screens before session validation', () => {
@@ -89,6 +90,10 @@ test('AUTH-4 does not render protected screens before session validation', () =>
   assert.equal(app.includes('<LoginPage'), true)
   assert.equal(gate.includes('data-auth-initializing'), true)
   assert.equal(gate.includes("status === 'initializing'"), true)
+  assert.equal(gate.includes("status === 'network-error'"), true)
+  assert.equal(gate.includes('data-auth-network-error'), true)
+  assert.equal(gate.includes('data-auth-retry'), true)
+  assert.equal(gate.includes('workspace.ready'), true)
   assert.equal(gate.includes("Navigate to=\"/login\""), true)
   assert.equal(gate.includes('AppLayout'), false)
   assert.equal(app.includes('path="/"'), true)
@@ -143,4 +148,20 @@ test('AUTH-4 does not introduce public registration or Owner bootstrap endpoints
     assert.equal(source.includes('reissueOwnerCredential'), false)
   }
   assert.equal(session.includes("'auth.login'"), true)
+})
+
+test('AUTH-4 isolates local business cache across users and does not block prototype mode', () => {
+  const db = read('store/db.ts')
+  const isolation = read('store/workspaceIsolation.ts')
+  const gate = read('auth/AuthGate.tsx')
+  assert.equal(isolation.includes('isolatedAppData'), true)
+  assert.equal(isolation.includes('clearPersistedBusinessCache'), true)
+  assert.equal(isolation.includes('shouldLoadPersistedBusinessCache'), true)
+  assert.equal(db.includes('isolateLocalWorkspace'), true)
+  assert.equal(db.includes('clearLocalBusinessWorkspace'), true)
+  assert.equal(db.includes('shouldLoadPersistedBusinessCache'), true)
+  assert.equal(db.includes('shouldPersistBusinessCache'), true)
+  assert.equal(db.includes('applyHydratedSlice'), true)
+  assert.equal(gate.includes('network-error'), true)
+  assert.equal(gate.includes('Loading your workspace'), true)
 })

@@ -3,6 +3,7 @@ import {
   AUTH_GENERIC_LOGIN_MESSAGE,
   isInvalidSessionError,
   isPublicAuthAction,
+  isRecoverableSessionError,
   validateLoginInput,
 } from './loginForm.ts'
 import {
@@ -22,6 +23,7 @@ export type AuthStatus =
   | 'expired'
   | 'invalid'
   | 'logging-out'
+  | 'network-error'
 
 export type AuthUser = {
   id: string
@@ -232,6 +234,10 @@ export async function logoutCurrentSession() {
   return { revoked, localCleared: true }
 }
 
+export async function retryRestoreSession() {
+  return restoreSession()
+}
+
 export async function restoreSession() {
   if (restoreInFlight) return restoreInFlight
   restoreInFlight = (async () => {
@@ -247,8 +253,8 @@ export async function restoreSession() {
     setSnapshot({ status: 'initializing', busy: true })
     try {
       const result = await postFn('auth.session', {})
-      if (!result.ok && (result.error?.code === 'NETWORK_ERROR' || result.error?.code === 'INVALID_RESPONSE')) {
-        setSnapshot({ status: 'initializing', busy: false })
+      if (!result.ok && isRecoverableSessionError(result.error)) {
+        setSnapshot({ status: 'network-error', busy: false, user: null })
         return snapshot
       }
       const user = result.ok && result.data && typeof result.data === 'object'
@@ -264,7 +270,7 @@ export async function restoreSession() {
       setAuthNotice(null)
       return snapshot
     } catch {
-      setSnapshot({ status: 'initializing', busy: false })
+      setSnapshot({ status: 'network-error', busy: false, user: null })
       return snapshot
     }
   })()
