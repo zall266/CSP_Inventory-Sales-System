@@ -117,6 +117,33 @@ function bootstrapFirstOwner(name, email) {
   return defaultBackend().identity.bootstrapFirstOwner(input);
 }
 
+// AUTH-3 editor helper: Apps Script Run does not pass function arguments.
+// Set OWNER_BOOTSTRAP_NAME and OWNER_BOOTSTRAP_EMAIL in Script Properties,
+// then run this with no arguments. Do not hardcode identity in source.
+// Copy the returned secret from the execution result. Do not log it.
+function bootstrapConfiguredOwner() {
+  if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) {
+    throw appError('INTERNAL_ERROR', 'Script Properties are not available.');
+  }
+  var props = PropertiesService.getScriptProperties();
+  var name = props.getProperty('OWNER_BOOTSTRAP_NAME');
+  var email = props.getProperty('OWNER_BOOTSTRAP_EMAIL');
+  name = name == null ? '' : String(name).trim();
+  email = email == null ? '' : String(email).trim();
+  if (!name || !email) {
+    throw appError(
+      'VALIDATION_ERROR',
+      'OWNER_BOOTSTRAP_NAME and OWNER_BOOTSTRAP_EMAIL Script Properties are required.'
+    );
+  }
+  var result = bootstrapFirstOwner(name, email);
+  if (result && result.ok) {
+    props.deleteProperty('OWNER_BOOTSTRAP_NAME');
+    props.deleteProperty('OWNER_BOOTSTRAP_EMAIL');
+  }
+  return result;
+}
+
 // AUTH-3 recovery: Owner already exists but the bootstrap secret was not
 // returned. Do not re-run bootstrapFirstOwner. Copy the new secret from the
 // execution result. Do not log it.

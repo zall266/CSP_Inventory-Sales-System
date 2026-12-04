@@ -370,7 +370,7 @@ test('no secrets appear in logs, audit rows, or HTTP responses', () => {
 
 test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
   const backend = empty()
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner']) {
     const anon = call(backend, action, ownerInput(), { anonymous: true })
     assert.equal(anon.error.code, 'UNAUTHORIZED', action)
   }
@@ -385,15 +385,18 @@ test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
     password: created.secret,
   }, { anonymous: true })
   assert.equal(login.ok, true)
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'identity.reissueOwnerCredential']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'identity.reissueOwnerCredential', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner']) {
     const authed = call(backend, action, ownerInput(), { sessionToken: login.data.token })
     assert.equal(authed.error.code, 'UNKNOWN_ACTION', action)
   }
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.bootstrapFirstOwner'], undefined)
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.reissueOwnerCredential'], undefined)
+  assert.equal(backend.context.IDENTITY_ACTIONS['identity.bootstrapConfiguredOwner'], undefined)
   assert.equal(backend.context.getActionAuthorization('identity.bootstrapFirstOwner'), null)
   assert.equal(backend.context.getActionAuthorization('identity.reissueOwnerCredential'), null)
   assert.equal(backend.context.getActionAuthorization('auth.bootstrapOwner'), null)
+  assert.equal(backend.context.getActionAuthorization('identity.bootstrapConfiguredOwner'), null)
+  assert.equal(backend.context.getActionAuthorization('auth.bootstrapConfiguredOwner'), null)
 })
 
 test('editor bootstrapFirstOwner entrypoint creates the same Owner', () => {
@@ -402,6 +405,72 @@ test('editor bootstrapFirstOwner entrypoint creates the same Owner', () => {
   assert.equal(result.ok, true)
   assert.equal(result.user.email, 'aina@coolslurppy.my')
   assert.equal(result.user.roleId, 'role-owner')
+})
+
+test('bootstrapConfiguredOwner rejects missing Script Properties', () => {
+  for (const extra of [
+    {},
+    { OWNER_BOOTSTRAP_NAME: 'Aina Rahman' },
+    { OWNER_BOOTSTRAP_EMAIL: 'aina@coolslurppy.my' },
+    { OWNER_BOOTSTRAP_NAME: '  ', OWNER_BOOTSTRAP_EMAIL: 'aina@coolslurppy.my' },
+    { OWNER_BOOTSTRAP_NAME: 'Aina Rahman', OWNER_BOOTSTRAP_EMAIL: '  ' },
+  ]) {
+    const properties = authDevProperties()
+    for (const [key, value] of Object.entries(extra)) properties.setProperty(key, value)
+    const backend = empty({ properties })
+    const failed = catchError(() => backend.context.bootstrapConfiguredOwner())
+    assert.equal(failed.error.code, 'VALIDATION_ERROR', JSON.stringify(extra))
+    assert.match(failed.error.message, /OWNER_BOOTSTRAP_NAME and OWNER_BOOTSTRAP_EMAIL/)
+    assert.equal((backend.spreadsheet.store.Users || [['id']]).length, 1)
+    assert.equal(properties.getProperty('AUTH_CREDENTIAL_PEPPER') != null, true)
+    if (extra.OWNER_BOOTSTRAP_NAME !== undefined) {
+      assert.equal(properties.getProperty('OWNER_BOOTSTRAP_NAME'), extra.OWNER_BOOTSTRAP_NAME)
+    }
+    if (extra.OWNER_BOOTSTRAP_EMAIL !== undefined) {
+      assert.equal(properties.getProperty('OWNER_BOOTSTRAP_EMAIL'), extra.OWNER_BOOTSTRAP_EMAIL)
+    }
+  }
+})
+
+test('bootstrapConfiguredOwner creates the Owner and deletes bootstrap properties', () => {
+  const properties = authDevProperties()
+  properties.setProperty('OWNER_BOOTSTRAP_NAME', 'Aina Rahman')
+  properties.setProperty('OWNER_BOOTSTRAP_EMAIL', 'Aina@CoolSlurppy.my')
+  const backend = empty({ properties })
+  const result = backend.context.bootstrapConfiguredOwner()
+  assert.equal(result.ok, true)
+  assert.equal(result.user.name, 'Aina Rahman')
+  assert.equal(result.user.email, 'aina@coolslurppy.my')
+  assert.equal(result.user.roleId, 'role-owner')
+  assert.equal(typeof result.secret, 'string')
+  assert.equal(result.secret.length, 64)
+  assert.equal(properties.getProperty('OWNER_BOOTSTRAP_NAME'), null)
+  assert.equal(properties.getProperty('OWNER_BOOTSTRAP_EMAIL'), null)
+  assert.equal(typeof properties.getProperty('AUTH_CREDENTIAL_PEPPER'), 'string')
+  assert.equal(properties.getProperty('AUTH_CREDENTIAL_PEPPER').length > 0, true)
+})
+
+test('bootstrapConfiguredOwner keeps bootstrap properties when bootstrap fails', () => {
+  const properties = authDevProperties()
+  properties.setProperty('OWNER_BOOTSTRAP_NAME', 'Aina Rahman')
+  properties.setProperty('OWNER_BOOTSTRAP_EMAIL', 'aina@coolslurppy.my')
+  const backend = empty({ properties })
+  backend.identity.bootstrapFirstOwner(ownerInput())
+  const conflict = catchError(() => backend.context.bootstrapConfiguredOwner())
+  assert.equal(conflict.error.code, 'CONFLICT')
+  assert.equal(properties.getProperty('OWNER_BOOTSTRAP_NAME'), 'Aina Rahman')
+  assert.equal(properties.getProperty('OWNER_BOOTSTRAP_EMAIL'), 'aina@coolslurppy.my')
+  assert.equal(typeof properties.getProperty('AUTH_CREDENTIAL_PEPPER'), 'string')
+
+  const invalid = authDevProperties()
+  invalid.setProperty('OWNER_BOOTSTRAP_NAME', 'Aina Rahman')
+  invalid.setProperty('OWNER_BOOTSTRAP_EMAIL', 'not-an-email')
+  const invalidBackend = empty({ properties: invalid })
+  const failed = catchError(() => invalidBackend.context.bootstrapConfiguredOwner())
+  assert.equal(failed.error.code, 'VALIDATION_ERROR')
+  assert.equal(invalid.getProperty('OWNER_BOOTSTRAP_NAME'), 'Aina Rahman')
+  assert.equal(invalid.getProperty('OWNER_BOOTSTRAP_EMAIL'), 'not-an-email')
+  assert.equal((invalidBackend.spreadsheet.store.Users || [['id']]).length, 1)
 })
 
 function faultingWrap(faults) {
