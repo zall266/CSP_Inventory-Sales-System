@@ -1,4 +1,4 @@
-import type { AppState, PermissionKey, Role, RolePermissions, User, UserRole } from '@/types'
+import type { AppState, PermissionKey, Role, RoleMatrix, RolePermissions, User, UserRole } from '@/types'
 
 export const PERMISSION_KEYS: PermissionKey[] = [
   'dashboard.view',
@@ -452,6 +452,24 @@ export function normalizePermissions(input?: Partial<RolePermissions>): RolePerm
   return next
 }
 
+export function fillMissingPermissionDefaults(
+  roles: Array<Pick<Role, 'id' | 'legacyRole'>>,
+  matrix: RoleMatrix | undefined,
+  keys: readonly PermissionKey[] = PRODUCT_PERMISSION_KEYS,
+): RoleMatrix {
+  return Object.fromEntries(
+    roles.map((role) => {
+      const raw = (matrix?.[role.id] ?? {}) as Partial<RolePermissions>
+      const normalized = normalizePermissions(raw)
+      const defaults = defaultPermissionsForLegacy(role.legacyRole)
+      for (const key of keys) {
+        if (raw[key] === undefined) normalized[key] = defaults[key]
+      }
+      return [role.id, normalized]
+    }),
+  ) as RoleMatrix
+}
+
 export function roleById(state: AppState, roleId: string | undefined): Role | undefined {
   if (!roleId) return undefined
   return state.roles.find((role) => role.id === roleId)
@@ -487,7 +505,11 @@ export function hasPermission(state: AppState, key: PermissionKey, user = actorU
   if (isOwnerUser(state, user)) return true
   const role = roleById(state, user.roleId)
   if (!role) return false
-  return Boolean(state.settings.roleMatrix[role.id]?.[key])
+  const granted = state.settings.roleMatrix[role.id]?.[key]
+  if (granted === true) return true
+  if (granted === false) return false
+  if (!(PRODUCT_PERMISSION_KEYS as readonly PermissionKey[]).includes(key)) return false
+  return Boolean(defaultPermissionsForLegacy(role.legacyRole)[key])
 }
 
 export function effectivePermissions(state: AppState, user = actorUser(state)): RolePermissions {

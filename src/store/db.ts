@@ -154,6 +154,7 @@ import {
   defaultPermissionsForLegacy,
   displayRoleName,
   emptyPermissions,
+  fillMissingPermissionDefaults,
   hasPermission,
   isOwnerRole,
   isOwnerUser,
@@ -353,16 +354,10 @@ function hydrateData(data: AppData): AppData {
   const seedOccupancy = seedWarehouseOccupancy('2026-09-08T16:15:00+08:00', 'Admin')
   const boms = hydrateBoms(data.boms)
   const roles = data.roles ?? seed.roles
-  const roleMatrix = Object.fromEntries(
-    roles.map((role) => {
-      const raw = data.settings?.roleMatrix?.[role.id] ?? {}
-      const normalized = normalizePermissions(raw)
-      const defaults = defaultPermissionsForLegacy(role.legacyRole)
-      for (const key of [...WAREHOUSE_MAP_KEYS, ...AGENT_PERMISSION_KEYS, ...TASK_PERMISSION_KEYS, ...RECEIVING_PERMISSION_KEYS, ...OPENING_BALANCE_PERMISSION_KEYS, ...SALES_RETURN_PERMISSION_KEYS, ...CUSTOMER_PRICING_PERMISSION_KEYS, ...MANUFACTURING_PLAN_PERMISSION_KEYS, ...INVENTORY_USAGE_PERMISSION_KEYS, ...HALAL_PERMISSION_KEYS, ...PRODUCT_PERMISSION_KEYS]) {
-        if (raw[key] === undefined) normalized[key] = defaults[key]
-      }
-      return [role.id, normalized]
-    }),
+  const roleMatrix = fillMissingPermissionDefaults(
+    roles,
+    data.settings?.roleMatrix,
+    [...WAREHOUSE_MAP_KEYS, ...AGENT_PERMISSION_KEYS, ...TASK_PERMISSION_KEYS, ...RECEIVING_PERMISSION_KEYS, ...OPENING_BALANCE_PERMISSION_KEYS, ...SALES_RETURN_PERMISSION_KEYS, ...CUSTOMER_PRICING_PERMISSION_KEYS, ...MANUFACTURING_PLAN_PERMISSION_KEYS, ...INVENTORY_USAGE_PERMISSION_KEYS, ...HALAL_PERMISSION_KEYS, ...PRODUCT_PERMISSION_KEYS],
   )
   const migrated = migrateFinishedGoodsStorage(
     {
@@ -496,6 +491,16 @@ function setData(patch: Partial<AppData>) {
 
 function applyHydratedSlice(gen: number, patch: Partial<AppData>) {
   if (identityApiUrl() && gen !== workspaceGeneration()) return
+  if (patch.settings) {
+    const roles = patch.roles ?? state.roles
+    patch = {
+      ...patch,
+      settings: {
+        ...patch.settings,
+        roleMatrix: fillMissingPermissionDefaults(roles, patch.settings.roleMatrix, PRODUCT_PERMISSION_KEYS),
+      },
+    }
+  }
   setData(patch)
 }
 
