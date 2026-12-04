@@ -146,6 +146,7 @@ test('AUTH-4 does not introduce Owner bootstrap endpoints', () => {
     assert.equal(source.includes('bootstrapFirstOwner'), false)
     assert.equal(source.includes('reissueOwnerCredential'), false)
     assert.equal(source.includes('replaceDevDemoOwner'), false)
+    assert.equal(source.includes('reissueOwnerCredentialAndEmail'), false)
   }
   assert.equal(session.includes("'auth.login'"), true)
 })
