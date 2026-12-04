@@ -365,13 +365,16 @@ function createBomService(deps) {
     assertLedgerUntouched(spreadsheet, beforeLedger);
   }
 
-  function lineFrom(raw, list) {
+  function lineFrom(raw, list, allowedInactiveIds) {
     var productId = text(raw && raw.productId).trim();
     if (!productId) return null;
     var qty = Number(raw.qty);
     if (!Number.isFinite(qty) || !(qty > 0)) return null;
     if (!findProduct(list, productId)) throw appError('NOT_FOUND', 'Product was not found.');
     var product = findProduct(list, productId);
+    if (product.status !== 'active' && !(allowedInactiveIds && allowedInactiveIds[product.id])) {
+      throw appError('VALIDATION_ERROR', product.name + ' is inactive.');
+    }
     var unit = text(raw.unit).trim() || product.unit || 'KG';
     var wastage = Number(raw.wastagePct);
     return {
@@ -384,11 +387,11 @@ function createBomService(deps) {
     };
   }
 
-  function buildItems(payload, list) {
+  function buildItems(payload, list, allowedInactiveIds) {
     if (!Array.isArray(payload.items)) throw appError('VALIDATION_ERROR', 'A BOM needs a finished product and at least one material.');
     var items = [];
     payload.items.forEach(function (raw) {
-      var line = lineFrom(raw, list);
+      var line = lineFrom(raw, list, allowedInactiveIds);
       if (line) items.push(line);
     });
     return items;
@@ -401,11 +404,14 @@ function createBomService(deps) {
     return { outputQty: outputQty, outputUnit: outputUnit };
   }
 
-  function requireProduct(payload, list) {
+  function requireProduct(payload, list, allowedInactiveIds) {
     var productId = text(payload.productId).trim();
     if (!productId) throw appError('VALIDATION_ERROR', 'A BOM needs a finished product and at least one material.');
     var product = findProduct(list, productId);
     if (!product) throw appError('NOT_FOUND', 'Product was not found.');
+    if (product.status !== 'active' && !(allowedInactiveIds && allowedInactiveIds[product.id])) {
+      throw appError('VALIDATION_ERROR', product.name + ' is inactive.');
+    }
     return product;
   }
 
@@ -524,7 +530,7 @@ function createBomService(deps) {
     }
     var product = requireProduct(payload, beforeProducts);
     var output = requireOutput(payload, product);
-    var items = buildItems(payload, beforeProducts).map(function (item) {
+    var items = buildItems(payload, beforeProducts, {}).map(function (item) {
       item.id = newId('bi');
       return item;
     });
@@ -555,9 +561,12 @@ function createBomService(deps) {
     var existing = findBom(repository.readBoms(spreadsheet), id);
     if (!existing) throw appError('NOT_FOUND', 'BOM not found.');
     var beforeProducts = products.readProducts(spreadsheet);
-    var product = requireProduct(payload, beforeProducts);
+    var allowedInactive = {};
+    allowedInactive[existing.productId] = true;
+    existing.items.forEach(function (item) { allowedInactive[item.productId] = true; });
+    var product = requireProduct(payload, beforeProducts, allowedInactive);
     var output = requireOutput(payload, product);
-    var items = buildItems(payload, beforeProducts).map(function (item) {
+    var items = buildItems(payload, beforeProducts, allowedInactive).map(function (item) {
       item.id = newId('bi');
       return item;
     });

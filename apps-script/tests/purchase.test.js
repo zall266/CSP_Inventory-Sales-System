@@ -447,3 +447,30 @@ test('purchase list and get return the persisted status and linkage does not con
   assert.equal(afterLink.receivingId, 'rcv_status')
 })
 
+test('new purchases reject inactive products; existing drafts can still be received', () => {
+  const backend = ready()
+  const draft = call(backend, 'purchases.create', {
+    actorUserId: 'u-aina',
+    clientId: 'pur_keep_inactive',
+    supplierId: 'sup-1',
+    warehouseId: 'wh-main',
+    invoiceNumber: 'KEEP-INA',
+    items: [{ productId: 'prd-sugar', qty: 1, price: 50 }],
+    receive: false,
+  })
+  assert.equal(draft.ok, true)
+  assert.equal(call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-sugar', status: 'inactive' }).ok, true)
+  const denied = call(backend, 'purchases.create', {
+    actorUserId: 'u-aina',
+    supplierId: 'sup-1',
+    warehouseId: 'wh-main',
+    invoiceNumber: 'NEW-INA',
+    items: [{ productId: 'prd-sugar', qty: 1, price: 50 }],
+    receive: false,
+  })
+  assert.equal(denied.error.message, 'UAT Sugar is inactive and cannot be purchased.')
+  const received = post(backend, 'purchases.receive', { actorUserId: 'u-aina', id: 'pur_keep_inactive' }, { idempotencyKey: 'recv-keep-ina' })
+  assert.equal(received.ok, true, received.error && received.error.message)
+  assert.equal(received.data.purchase.status, 'received')
+})
+

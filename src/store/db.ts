@@ -2675,17 +2675,22 @@ export const db = {
     return true
   },
 
-  setProductStatus(id: string, status: ProductStatus) {
+  async setProductStatus(id: string, status: ProductStatus) {
+    if (!hasPermission(state, 'products.deactivate')) {
+      toast('Permission denied', 'You cannot change product status.', 'danger')
+      return false
+    }
+    const current = state.products.find((product) => product.id === id)
+    if (!current) return false
+    if (current.status === status) return true
     if (identityApiUrl()) {
-      const current = state.products.find((product) => product.id === id)
-      if (!current) return
-      queueProductWrite('products.setStatus', { id, status })
-      return
+      return queueProductWrite('products.setStatus', { id, status })
     }
     setData({
       products: state.products.map((product) => (product.id === id ? { ...product, status } : product)),
     })
     toast(status === 'inactive' ? 'Product deactivated' : 'Product activated')
+    return true
   },
 
   applyProductImageFileId(productId: string, imageFileId: string | undefined) {
@@ -4557,6 +4562,18 @@ export const db = {
         return null
       }
     }
+    const allowedInactive = new Set((linkedReceiving?.items ?? []).map((item) => item.productId))
+    for (const item of items) {
+      const product = productById(item.productId)
+      if (!product) {
+        toast('Choose a valid product', undefined, 'warning')
+        return null
+      }
+      if (product.status !== 'active' && !allowedInactive.has(product.id)) {
+        toast(`${product.name} is inactive and cannot be purchased.`, undefined, 'warning')
+        return null
+      }
+    }
     const subtotal = round2(items.reduce((sum, item) => sum + item.total, 0))
     const discount = input.discount ?? 0
     const tax = input.tax ?? 0
@@ -6123,6 +6140,16 @@ export const db = {
       toast('Add components', 'A BOM needs a finished product and at least one material.', 'warning')
       return null
     }
+    const output = productById(input.productId)
+    if (output && output.status !== 'active') {
+      toast('This product is inactive.', output.name, 'warning')
+      return null
+    }
+    const inactiveMaterial = input.items.find((item) => productById(item.productId)?.status !== 'active')
+    if (inactiveMaterial) {
+      toast('This product is inactive.', productById(inactiveMaterial.productId)?.name, 'warning')
+      return null
+    }
     if (identityApiUrl()) {
       if (!beginBomPost()) return null
       queueBomWrite('boms.create', { ...input, idempotencyKey: crypto.randomUUID() })
@@ -6378,6 +6405,10 @@ export const db = {
     const product = productById(input.productId)
     if (!bom || !product) {
       toast('Select product and BOM', undefined, 'warning')
+      return null
+    }
+    if (product.status !== 'active') {
+      toast('This product is inactive.', product.name, 'warning')
       return null
     }
     if (input.plannedQty <= 0) {

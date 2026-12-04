@@ -1,8 +1,8 @@
 // Module 3. Product behaviour matches db.createProduct, updateProduct,
-// setProductStatus, and saveAgentPrices. There is no product permission key
-// on the product screens, so any active user may create, edit, and change
-// status. Agent price writes still require agent.manage. Owner keeps full access.
-// Product image mutation is the exception: it requires products.edit.
+// setProductStatus, and saveAgentPrices. Catalogue create/update stay session-only.
+// Product status changes require products.deactivate. Agent price writes still
+// require agent.manage. Owner keeps full access.
+// Product image mutation requires products.edit.
 // Catalogue image reads require an active POS or image-editor actor.
 // applyBomCosts stays with BOMs (later module). This module stores the
 // purchase-derived cost the product form already calculates.
@@ -606,13 +606,14 @@ function createProductService(deps) {
   }
 
   function setStatus(spreadsheet, payload, requestId) {
-    var actor = loadActor(spreadsheet, payload.actorUserId, 'You cannot change product status.');
+    var actor = requirePermission(spreadsheet, payload.actorUserId, 'products.deactivate', 'You cannot change product status.');
     var current = assemble(spreadsheet);
     var id = text(payload.id).trim();
     var existing = findProduct(current.products, id);
     if (!existing) throw appError('NOT_FOUND', 'Product was not found.');
     var status = text(payload.status).trim();
     if (status !== 'active' && status !== 'inactive') throw appError('VALIDATION_ERROR', 'Product status is not valid.');
+    if (existing.status === status) return snapshot(assemble(spreadsheet));
     var products = current.products.map(function (product) {
       if (product.id !== id) return product;
       var next = {};

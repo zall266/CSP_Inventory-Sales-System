@@ -18,6 +18,7 @@ type SyncOptions = {
 type PendingWrite = {
   action: string
   payload: Record<string, unknown>
+  resolve?: (ok: boolean) => void
 }
 
 let options: SyncOptions | null = null
@@ -92,34 +93,40 @@ export function startProductHydration(next: SyncOptions) {
       if (epoch === seen) {
         ready = true
         const queued = pending.splice(0, pending.length)
-        queued.forEach((item) => queueProductWrite(item.action, item.payload))
+        queued.forEach((item) => {
+          void queueProductWrite(item.action, item.payload).then((ok) => item.resolve?.(ok))
+        })
       }
     }
   })
 }
 
-export function queueProductWrite(action: string, payload: Record<string, unknown>) {
-  if (!identityApiUrl() || !options) return
+export function queueProductWrite(action: string, payload: Record<string, unknown>): Promise<boolean> {
+  if (!identityApiUrl() || !options) return Promise.resolve(false)
   if (!ready) {
-    pending.push({ action, payload })
-    return
+    return new Promise((resolve) => {
+      pending.push({ action, payload, resolve })
+    })
   }
   epoch += 1
   const seen = epoch
   const actorUserId = options.actorId()
-  void (async () => {
+  return (async () => {
     try {
       const result = await postIdentityAction(action, { ...payload, actorUserId })
-      if (epoch !== seen) return
       if (!result.ok || !result.data) {
-        options?.onError(result.error?.message || 'Could not save to the server.')
-        return
+        if (epoch === seen) options?.onError(result.error?.message || 'Could not save to the server.')
+        return false
       }
-      const slice = sliceFrom(result.data as { products?: Product[] } | null)
-      if (slice) options?.apply(slice)
-      if (slice) options?.onSaved(action, payload, slice.products)
+      if (epoch === seen) {
+        const slice = sliceFrom(result.data as { products?: Product[] } | null)
+        if (slice) options?.apply(slice)
+        if (slice) options?.onSaved(action, payload, slice.products)
+      }
+      return true
     } catch {
       if (epoch === seen) options?.onError('Could not save to the server.')
+      return false
     }
   })()
 }

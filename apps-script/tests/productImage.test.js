@@ -496,7 +496,7 @@ test('replace and remove stay inside ProductImages and update persists through p
   assert.equal(byId(stolenWrite.data, 'prd-sugar').name, 'UAT Sugar Fine')
   assert.equal(byId(stolenWrite.data, 'prd-sugar').imageFileId, nextId)
 
-  const status = call(backend, 'products.setStatus', { actorUserId: 'u-mei', id: 'prd-sugar', status: 'inactive' })
+  const status = call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-sugar', status: 'inactive' })
   assert.equal(byId(status.data, 'prd-sugar').imageFileId, nextId)
 
   const removed = call(backend, 'products.removeImage', { actorUserId: 'u-mei', productId: 'prd-sugar' })
@@ -735,14 +735,16 @@ test('products.edit defaults stay owner/admin/manager/staff/warehouse, not cashi
   const frontend = fs.readFileSync(path.join(root, 'src/features/settings/permissions.ts'), 'utf8')
   assert.equal(catalog.includes("if (role === 'owner' || role === 'admin') return fullPermissions();"), true)
   assert.equal(catalog.includes("['products.edit'], WAREHOUSE_MAP_STAFF"), true)
-  assert.equal(catalog.includes("['products.edit'], AGENT_STOCK_OPS"), true)
+  assert.equal(catalog.includes("['products.edit', 'products.deactivate'], AGENT_STOCK_OPS"), true)
   assert.equal(catalog.includes("if (role === 'cashier')"), true)
   const cashierBlock = catalog.slice(catalog.indexOf("if (role === 'cashier')"), catalog.indexOf('return withPermissionKeys', catalog.indexOf("if (role === 'cashier')")))
   assert.equal(cashierBlock.includes('products.edit'), false)
+  assert.equal(cashierBlock.includes('products.deactivate'), false)
   assert.equal(frontend.includes("if (role === 'owner' || role === 'admin') return fullPermissions()"), true)
   assert.equal(frontend.includes("'products.edit'"), true)
   const frontendCashier = frontend.slice(frontend.indexOf("if (role === 'cashier')"), frontend.indexOf('return withKeys', frontend.indexOf("if (role === 'cashier')")))
   assert.equal(frontendCashier.includes('products.edit'), false)
+  assert.equal(frontendCashier.includes('products.deactivate'), false)
 })
 
 test('replaceImage persists the new file id before trashing the old image', () => {

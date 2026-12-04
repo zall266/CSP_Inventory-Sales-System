@@ -41,6 +41,7 @@ export const PERMISSION_KEYS: PermissionKey[] = [
   'inventory.count',
   'inventory.usage',
   'products.edit',
+  'products.deactivate',
   'warehouse_map.view',
   'warehouse_map.putaway',
   'warehouse_map.move',
@@ -155,7 +156,7 @@ export const PERMISSION_GROUPS: Array<{ id: string; label: string; keys: Permiss
   {
     id: 'products',
     label: 'Products',
-    keys: ['products.edit'],
+    keys: ['products.edit', 'products.deactivate'],
   },
   {
     id: 'warehouse_map',
@@ -250,6 +251,7 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   'inventory.count': 'Stock Count',
   'inventory.usage': 'Record Stock Usage',
   'products.edit': 'Manage Product Images',
+  'products.deactivate': 'Deactivate Product',
   'opening_balance.view': 'View Opening Balance',
   'opening_balance.create': 'Create Opening Balance',
   'warehouse_map.view': 'View Warehouse Map',
@@ -312,7 +314,7 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
 
 export const MANUFACTURING_PLAN_PERMISSION_KEYS = ['manufacturing.plan.edit', 'manufacturing.plan.amend'] as const
 export const HALAL_PERMISSION_KEYS = ['halal.view', 'halal.manage'] as const
-export const PRODUCT_PERMISSION_KEYS = ['products.edit'] as const
+export const PRODUCT_PERMISSION_KEYS = ['products.edit', 'products.deactivate'] as const
 
 export function emptyPermissions(): RolePermissions {
   return Object.fromEntries(PERMISSION_KEYS.map((key) => [key, false])) as RolePermissions
@@ -390,6 +392,7 @@ export function defaultPermissionsForLegacy(role: UserRole): RolePermissions {
       ...WAREHOUSE_MAP_ALL,
       ...MFG_RUN,
       'products.edit',
+      'products.deactivate',
       'reports.view',
       ...FINANCE_VIEW,
       'settings.view',
@@ -427,6 +430,7 @@ export function defaultPermissionsForLegacy(role: UserRole): RolePermissions {
     ...RECEIVING_STAFF,
     ...INVENTORY_ALL,
     'products.edit',
+    'products.deactivate',
     ...AGENT_STOCK_OPS,
     ...WAREHOUSE_MAP_ALL,
     ...MFG_RUN,

@@ -599,7 +599,15 @@ test('active users may perform existing session-only product, category, and part
   const staffStatus = call(backend, 'products.setStatus', {
     id: 'prd-cashier', status: 'inactive',
   }, { asUser: 'u-staff' })
-  assert.equal(staffStatus.ok, true, staffStatus.error && staffStatus.error.message)
+  assert.equal(staffStatus.error.code, 'FORBIDDEN')
+  const warehouseStatus = call(backend, 'products.setStatus', {
+    id: 'prd-cashier', status: 'inactive',
+  }, { asUser: 'u-warehouse' })
+  assert.equal(warehouseStatus.ok, true, warehouseStatus.error && warehouseStatus.error.message)
+  const cashierStatus = call(backend, 'products.setStatus', {
+    id: 'prd-cashier', status: 'active',
+  }, { asUser: 'u-cashier' })
+  assert.equal(cashierStatus.error.code, 'FORBIDDEN')
 
   const customer = call(backend, 'customers.create', {
     id: 'cus-staff', name: 'Walk-in Extra',
