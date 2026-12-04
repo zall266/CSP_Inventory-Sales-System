@@ -8,6 +8,7 @@ import {
   createNonReentrantScriptLock,
   loadBackend,
   memoryProperties,
+  seedIdentity,
 } from './harness.js'
 
 const TARGET_NAME = 'Faizal Razak'
@@ -148,26 +149,92 @@ function addUnrelatedStaff(backend, email = 'staff@coolslurppy.my') {
   repo.writeDepartments(spreadsheet, snapshot.departments)
 }
 
+function snapshotOf(backend) {
+  return backend.context.createIdentityRepository(backend.sheets, backend.driveStorage).load(backend.spreadsheet)
+}
+
+function oldIdLookup(users) {
+  return users.find((user) => user.id === 'u-owner')
+}
+
+function oldIsOwnerUser(snapshot, user) {
+  if (!user) return false
+  const role = snapshot.roles.find((item) => item.id === user.roleId)
+  return Boolean(role && (role.protected || role.legacyRole === 'owner')) || user.role === 'owner'
+}
+
+function oldReplaceWouldThrow(snapshot) {
+  const owner = oldIdLookup(snapshot.users)
+  return !owner || owner.status !== 'active' || !oldIsOwnerUser(snapshot, owner)
+}
+
 function ownerRow(backend) {
-  return backend.identity.dispatch({
-    v: 1,
-    requestId: 'identity.get',
-    action: 'identity.get',
-    payload: { actorUserId: 'u-owner' },
-  }).data.users.find((user) => user.id === 'u-owner')
+  const users = snapshotOf(backend).users
+  return users.find((user) => user.id === 'u-owner')
+    || users.find((user) => user.id === 'u-aina')
+    || users.find((user) => user.email === DEMO_EMAIL)
+    || users.find((user) => user.email === TARGET_EMAIL)
 }
 
 function staffRow(backend) {
-  return backend.identity.dispatch({
-    v: 1,
-    requestId: 'identity.get',
-    action: 'identity.get',
-    payload: { actorUserId: 'u-owner' },
-  }).data.users.find((user) => user.id === 'u-staff')
+  return snapshotOf(backend).users.find((user) => user.id === 'u-staff')
 }
 
 function activeOwnerCredential(backend) {
-  return backend.authStore.readCredentials().find((row) => row.userId === 'u-owner' && row.status === 'active')
+  const owner = ownerRow(backend)
+  return backend.authStore.readCredentials().find((row) => row.userId === owner.id && row.status === 'active')
+}
+
+function frontendDemoPayload() {
+  return {
+    departments: [
+      { id: 'dept-management', name: 'Management', status: 'active' },
+      { id: 'dept-sales', name: 'Sales', status: 'active' },
+    ],
+    roles: [
+      { id: 'role-owner', name: 'Owner', description: 'Full system access. Protected account.', status: 'active', protected: true, legacyRole: 'owner', createdAt: '2026-08-01T01:15:00.000Z', updatedAt: '2026-08-01T01:15:00.000Z' },
+      { id: 'role-staff', name: 'Staff', description: 'Day-to-day operations.', status: 'active', protected: false, legacyRole: 'staff', createdAt: '2026-08-01T01:15:00.000Z', updatedAt: '2026-08-01T01:15:00.000Z' },
+    ],
+    users: [
+      { id: 'u-aina', name: 'Aina Rahman', email: DEMO_EMAIL, roleId: 'role-owner', departmentId: 'dept-management', status: 'active', lastLogin: 'Never' },
+      { id: 'u-mei', name: 'Mei Ling', email: 'mei@coolslurppy.my', roleId: 'role-staff', departmentId: 'dept-sales', status: 'active', lastLogin: 'Never' },
+    ],
+    settings: {
+      businessName: 'Cool Slurppy',
+      legalName: 'Cool Slurppy',
+      phone: '',
+      email: '',
+      address: '',
+      website: '',
+      registrationNo: '',
+      bankName: '',
+      bankAccount: '',
+      paymentTerms: '',
+      documentTerms: '',
+      currency: 'MYR',
+      costingMethod: 'fifo',
+      allowNegativeStock: false,
+      batchTracking: true,
+      expiryTracking: false,
+      allowDiscount: true,
+      allowReturns: true,
+      enabledPaymentMethods: ['cash', 'card'],
+      roleMatrix: {},
+    },
+    userAuditLogs: [],
+  }
+}
+
+function seedDisplayRoleDemoOwner(backend) {
+  seedDemoOwner(backend)
+  const repo = backend.context.createIdentityRepository(backend.sheets, backend.driveStorage)
+  const spreadsheet = backend.spreadsheet
+  const snapshot = repo.load(spreadsheet)
+  repo.writeUsers(spreadsheet, snapshot.users.map((user) => (
+    user.id === 'u-owner'
+      ? { ...user, roleId: 'role-owner ', role: 'Owner' }
+      : user
+  )))
 }
 
 function sheetText(backend) {
@@ -358,4 +425,94 @@ test('replaceDevDemoOwner refuses repeat execution after success', () => {
     password: first.secret,
   }, { anonymous: true })
   assert.equal(login.ok, true)
+})
+
+test('replaceDevDemoOwner recovers the frontend-seeded u-aina demo Owner that the old id lookup missed', () => {
+  const backend = empty()
+  seedIdentity(backend, frontendDemoPayload())
+  const before = snapshotOf(backend)
+  assert.equal(oldReplaceWouldThrow(before), true)
+  assert.equal(oldIdLookup(before.users), undefined)
+  const demo = before.users.find((user) => user.id === 'u-aina')
+  assert.equal(demo.email, DEMO_EMAIL)
+  assert.equal(demo.status, 'active')
+  assert.equal(oldIsOwnerUser(before, demo), true)
+  assert.equal(backend.authStore.readCredentials().length, 0)
+  assert.equal(before.users.find((user) => user.id === 'u-mei').email, 'mei@coolslurppy.my')
+
+  const result = backend.identity.replaceDevDemoOwner()
+  assert.equal(result.ok, true)
+  assert.equal(result.user.id, 'u-aina')
+  assert.equal(result.user.name, TARGET_NAME)
+  assert.equal(result.user.email, TARGET_EMAIL)
+  assert.equal(result.user.roleId, 'role-owner')
+  assert.equal(typeof result.secret, 'string')
+  assert.equal(result.secret.length, 64)
+
+  const owner = ownerRow(backend)
+  assert.equal(owner.id, 'u-aina')
+  assert.equal(owner.email, TARGET_EMAIL)
+  assert.equal(snapshotOf(backend).users.find((user) => user.id === 'u-mei').status, 'active')
+  assert.equal(activeOwnerCredential(backend).username, TARGET_EMAIL)
+  assert.equal(activeOwnerCredential(backend).algorithm, 'hmac-sha256')
+
+  const login = call(backend, 'auth.login', {
+    email: TARGET_EMAIL,
+    password: result.secret,
+  }, { anonymous: true })
+  assert.equal(login.ok, true, login.error && login.error.message)
+  assert.equal(login.data.user.id, 'u-aina')
+  assert.equal(login.data.user.email, TARGET_EMAIL)
+  assertNoSecretInState(backend, result.secret, login)
+
+  const recovered = backend.identity.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  assert.equal(recovered.user.id, 'u-aina')
+  const reissuedLogin = call(backend, 'auth.login', {
+    email: TARGET_EMAIL,
+    password: recovered.secret,
+  }, { anonymous: true })
+  assert.equal(reissuedLogin.ok, true, reissuedLogin.error && reissuedLogin.error.message)
+  assert.notEqual(recovered.secret, result.secret)
+})
+
+test('replaceDevDemoOwner recovers a u-owner row whose role mapping failed isOwnerUser', () => {
+  const backend = empty()
+  seedDisplayRoleDemoOwner(backend)
+  const before = snapshotOf(backend)
+  const demo = oldIdLookup(before.users)
+  assert.equal(demo.id, 'u-owner')
+  assert.equal(demo.status, 'active')
+  assert.equal(demo.role, 'Owner')
+  assert.equal(demo.roleId, 'role-owner ')
+  assert.equal(oldIsOwnerUser(before, demo), false)
+  assert.equal(oldReplaceWouldThrow(before), true)
+
+  const result = backend.identity.replaceDevDemoOwner()
+  assert.equal(result.ok, true)
+  assert.equal(result.user.id, 'u-owner')
+  assert.equal(result.user.email, TARGET_EMAIL)
+  assert.equal(result.user.name, TARGET_NAME)
+
+  const login = call(backend, 'auth.login', {
+    email: TARGET_EMAIL,
+    password: result.secret,
+  }, { anonymous: true })
+  assert.equal(login.ok, true, login.error && login.error.message)
+  assert.equal(login.data.user.id, 'u-owner')
+  assertNoSecretInState(backend, result.secret, login)
+
+  const recovered = backend.identity.reissueOwnerCredential()
+  assert.equal(recovered.ok, true)
+  assert.equal(recovered.user.id, 'u-owner')
+  const reissuedLogin = call(backend, 'auth.login', {
+    email: TARGET_EMAIL,
+    password: recovered.secret,
+  }, { anonymous: true })
+  assert.equal(reissuedLogin.ok, true)
+  const stale = call(backend, 'auth.login', {
+    email: TARGET_EMAIL,
+    password: result.secret,
+  }, { anonymous: true })
+  assert.equal(stale.ok, false)
 })
