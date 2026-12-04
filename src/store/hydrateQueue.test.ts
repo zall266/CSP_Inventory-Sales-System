@@ -85,6 +85,18 @@ test('withConflictRetry stops after retries and does not look like a bootstrapab
   assert.equal(canBootstrapFromRead(result), false)
 })
 
+test('SPA hydration does not restore fictional suppliers, products, or BOM recipes', () => {
+  const party = fs.readFileSync(path.join(root, 'src/store/partySync.ts'), 'utf8')
+  assert.equal(party.includes('seed.suppliers'), false)
+  assert.equal(party.includes('seed.agents'), false)
+  assert.equal(party.includes('seed.customerWholesalePrices'), false)
+  assert.equal(party.includes("customer.id === 'c-walkin'"), true)
+  const products = fs.readFileSync(path.join(root, 'src/store/productSync.ts'), 'utf8')
+  assert.equal(products.includes('products.bootstrap'), false)
+  const boms = fs.readFileSync(path.join(root, 'src/store/bomSync.ts'), 'utf8')
+  assert.equal(boms.includes('boms.bootstrap'), false)
+})
+
 test('bootstrap paths require a successful get before writing seed data', () => {
   const files = [
     'src/store/productSync.ts',

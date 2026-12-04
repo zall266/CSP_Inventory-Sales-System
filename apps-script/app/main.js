@@ -37,7 +37,8 @@ function defaultBackend() {
     salesImport: createSalesImportService({ sheetRepository: sheets }),
     dispatch: createDispatchService({ sheetRepository: sheets }),
     ops: createOpsService({ sheetRepository: sheets, driveStorage: drive }),
-    reporting: createReportingService({ sheetRepository: sheets })
+    reporting: createReportingService({ sheetRepository: sheets }),
+    cleanup: createDevCleanupService({ sheetRepository: sheets })
   };
 }
 
@@ -165,4 +166,12 @@ function reissueOwnerCredential() {
 // Do not run on PROD.
 function reissueOwnerCredentialAndEmail() {
   return defaultBackend().identity.reissueOwnerCredentialAndEmail();
+}
+
+// DEV-only editor cleanup of the approved demo/UAT allowlist. Not reachable
+// from doGet/doPost. Does not touch Drive, Auth sheets, Settings, or schema.
+// Run only after a Google Drive copy of the DEV workbook is confirmed and
+// the Owner has approved the deletion manifest. Do not run on Production.
+function cleanupDevDemoData() {
+  return defaultBackend().cleanup.cleanupDevDemoData();
 }

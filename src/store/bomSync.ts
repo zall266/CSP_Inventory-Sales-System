@@ -47,12 +47,6 @@ function sliceFrom(data: Partial<BomSlice> | null): BomSlice | null {
 }
 
 async function loadBoms(actorUserId: string) {
-  const loaded = await hydrateRead(postIdentityAction, 'boms.list', { actorUserId })
-  if (!canBootstrapFromRead(loaded) || !loaded.data) return loaded
-  const first = sliceFrom(loaded.data as Partial<BomSlice>)
-  if (first && first.boms.length > 0) return loaded
-  const boot = await postIdentityAction('boms.bootstrap', { actorUserId })
-  if (!boot.ok) return loaded
   return hydrateRead(postIdentityAction, 'boms.list', { actorUserId })
 }
 
@@ -64,7 +58,7 @@ export function startBomHydration(next: SyncOptions) {
     try {
       const loaded = await loadBoms(options?.actorId() || '')
       if (epoch !== seen) return
-      if (!loaded.ok) {
+      if (!canBootstrapFromRead(loaded)) {
         reportLoadError(next, loaded.error?.message || 'Could not load recipes from the server.')
         return
       }
