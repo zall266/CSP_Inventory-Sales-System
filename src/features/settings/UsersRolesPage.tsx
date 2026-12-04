@@ -22,6 +22,7 @@ import {
 } from './permissions'
 import {
   actorUser,
+  canApproveRegistrations,
   canCreateRole,
   canCreateUser,
   canDeactivateRole,
@@ -35,6 +36,9 @@ import {
 const auditActionLabel: Record<string, string> = {
   user_created: 'User Created',
   user_updated: 'User Updated',
+  user_registered: 'Registration Received',
+  user_approved: 'Registration Approved',
+  user_rejected: 'Registration Rejected',
   role_changed: 'Role Changed',
   department_changed: 'Department Changed',
   user_deactivated: 'User Deactivated',
@@ -50,6 +54,9 @@ const auditActionLabel: Record<string, string> = {
 function prettyAuditValue(field: string, value: string) {
   if (field === 'status' && value === 'active') return 'Active'
   if (field === 'status' && value === 'inactive') return 'Inactive'
+  if (field === 'status' && value === 'pending') return 'Pending'
+  if (field === 'status' && value === 'rejected') return 'Rejected'
+  if (field === 'status' && value === 'suspended') return 'Suspended'
   if (PERMISSION_LABELS[field as PermissionKey]) return PERMISSION_LABELS[field as PermissionKey]
   return value
 }
@@ -111,6 +118,9 @@ export function UsersSettingsPage() {
   const [userError, setUserError] = useState('')
   const [roleError, setRoleError] = useState('')
   const [deactivateUser, setDeactivateUser] = useState<User | null>(null)
+  const [approveUser, setApproveUser] = useState<User | null>(null)
+  const [approveForm, setApproveForm] = useState({ roleId: '', departmentId: '' })
+  const [approveError, setApproveError] = useState('')
   const [deactivateRole, setDeactivateRole] = useState<Role | null>(null)
   const auditRows = useMemo(() => state.userAuditLogs ?? [], [state.userAuditLogs])
   const allowed = canAccessUsersAndRoles(state, actor)
@@ -123,6 +133,8 @@ export function UsersSettingsPage() {
   const canRolesCreate = canCreateRole(state, actor)
   const canRolesEdit = canEditRoleRecord(state, actor)
   const canPerms = canManagePermissions(state, actor)
+  const canApprove = canApproveRegistrations(state, actor)
+  const pendingUsers = state.users.filter((user) => user.status === 'pending')
 
   if (!allowed) return <PermissionDenied />
 
@@ -242,6 +254,42 @@ export function UsersSettingsPage() {
             <div className="text-sm font-semibold">Users</div>
             {canUsersCreate && <Button onClick={openAddUser}>+ Add User</Button>}
           </div>
+          {pendingUsers.length ? (
+            <div className="border-b border-amber-100 bg-amber-50/70 px-5 py-3" data-pending-registrations>
+              <div className="mb-2 text-sm font-semibold text-amber-900">Pending registrations</div>
+              <div className="space-y-2">
+                {pendingUsers.map((user) => (
+                  <div key={user.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-sm">
+                    <div>
+                      <div className="font-medium">{user.name}</div>
+                      <div className="text-xs text-slate-400">{user.email}</div>
+                    </div>
+                    {canApprove ? (
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          data-approve-user={user.id}
+                          onClick={() => {
+                            setApproveError('')
+                            setApproveForm({
+                              roleId: assignableRoles(state).find((role) => !isOwnerRole(role))?.id ?? '',
+                              departmentId: firstActiveDept,
+                            })
+                            setApproveUser(user)
+                          }}
+                        >
+                          Approve
+                        </Button>
+                        <Button size="sm" variant="danger" data-reject-user={user.id} onClick={() => api.rejectPendingUser(user.id)}>
+                          Reject
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="sf-table-wrap">
             <table>
               <thead>
@@ -254,7 +302,7 @@ export function UsersSettingsPage() {
                 </tr>
               </thead>
               <tbody>
-                {state.users.map((user) => {
+                {state.users.filter((user) => user.status !== 'pending').map((user) => {
                   const role = roleById(state, user.roleId)
                   return (
                     <tr key={user.id}>
@@ -270,7 +318,9 @@ export function UsersSettingsPage() {
                       <td>
                         <div className="flex flex-wrap justify-end gap-2">
                           <Button size="sm" variant="ghost" onClick={() => openViewUser(user)}>View</Button>
-                          {canUsersEdit && <Button size="sm" variant="secondary" onClick={() => openEditUser(user)}>Edit</Button>}
+                          {canUsersEdit && user.status !== 'pending' && user.status !== 'rejected' && (
+                            <Button size="sm" variant="secondary" onClick={() => openEditUser(user)}>Edit</Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -406,6 +456,55 @@ export function UsersSettingsPage() {
           <p className="text-sm text-slate-500">No user or role changes yet.</p>
         )}
       </Card>
+
+      <Modal
+        open={Boolean(approveUser)}
+        onClose={() => setApproveUser(null)}
+        title="Approve registration"
+      >
+        {approveUser ? (
+          <div className="space-y-4" data-approve-modal>
+            <p className="text-sm text-slate-500">
+              Assign an existing role and department. The server emails a generated password. It is never shown here.
+            </p>
+            <div className="text-sm">
+              <div className="font-medium">{approveUser.name}</div>
+              <div className="text-xs text-slate-400">{approveUser.email}</div>
+            </div>
+            {approveError ? <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{approveError}</div> : null}
+            <Field label="Role">
+              <Select value={approveForm.roleId} onChange={(event) => setApproveForm({ ...approveForm, roleId: event.target.value })} data-approve-role>
+                {assignableRoles(state).filter((role) => !isOwnerRole(role)).map((role) => (
+                  <option key={role.id} value={role.id}>{role.name}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Department">
+              <Select value={approveForm.departmentId} onChange={(event) => setApproveForm({ ...approveForm, departmentId: event.target.value })} data-approve-department>
+                {activeDepartments(state).map((item) => (
+                  <option key={item.id} value={item.id}>{item.name}</option>
+                ))}
+              </Select>
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setApproveUser(null)}>Cancel</Button>
+              <Button
+                data-approve-confirm
+                onClick={() => {
+                  if (!approveForm.roleId || !approveForm.departmentId) {
+                    setApproveError('Role and department are required.')
+                    return
+                  }
+                  const ok = api.approvePendingUser(approveUser.id, approveForm)
+                  if (ok) setApproveUser(null)
+                }}
+              >
+                Approve and email password
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       <Modal open={userMode === 'add' || userMode === 'edit'} onClose={() => setUserMode(null)} title={userMode === 'add' ? 'Add User' : 'Edit User'}>
         <div className="space-y-4">

@@ -367,7 +367,7 @@ test('a mismatched identity header is a conflict and does not overwrite Sheet1',
 
 test('frontend identity calls stay on the existing db methods', () => {
   const source = fs.readFileSync(path.join(root, 'src/store/db.ts'), 'utf8')
-  for (const action of ['users.create', 'users.update', 'roles.create', 'roles.update', 'roles.setStatus', 'roles.savePermissions', 'roles.updateMatrix']) {
+  for (const action of ['users.create', 'users.update', 'users.approve', 'users.reject', 'roles.create', 'roles.update', 'roles.setStatus', 'roles.savePermissions', 'roles.updateMatrix']) {
     assert.equal(source.includes(`queueIdentityWrite('${action}'`), true)
   }
   assert.equal(source.includes('queueSettingsPatch(patch)'), true)

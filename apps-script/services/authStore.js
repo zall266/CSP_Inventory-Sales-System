@@ -158,6 +158,13 @@ function createAuthStore(dependencies) {
       var records = repo.readCredentials(spreadsheet);
       var current = findCredential(records, userId);
       if (!current) throw appError('NOT_FOUND', 'Credential was not found.');
+      var previous = {
+        algorithm: current.algorithm,
+        secretHash: current.secretHash,
+        rotatedAt: current.rotatedAt,
+        updatedAt: current.updatedAt,
+        createdBy: current.createdBy
+      };
       var secret = authGenerateSecret(keyedOptions(spreadsheet));
       recordKdfAdvance(spreadsheet);
       var hashed = authHashSecret(secret.plaintext);
@@ -185,7 +192,44 @@ function createAuthStore(dependencies) {
         reason: 'previous_invalidated',
         requestId: String(input && input.requestId || '')
       });
-      return { plaintext: secret.plaintext, entropyBits: secret.entropyBits };
+      return { plaintext: secret.plaintext, entropyBits: secret.entropyBits, previous: previous };
+    });
+  }
+
+  function restoreCredentialVerifier(input) {
+    return guarded(function () {
+      var userId = String(input && input.userId || '').trim();
+      var previous = input && input.previous ? input.previous : null;
+      if (!userId || !previous || !previous.secretHash) {
+        throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+      }
+      var spreadsheet = open();
+      var records = repo.readCredentials(spreadsheet);
+      var current = findCredential(records, userId);
+      if (!current) throw appError('NOT_FOUND', 'Credential was not found.');
+      var now = stamp();
+      var next = records.map(function (item) {
+        if (item.id !== current.id) return item;
+        return Object.assign({}, item, {
+          algorithm: previous.algorithm,
+          secretHash: previous.secretHash,
+          updatedAt: now,
+          rotatedAt: previous.rotatedAt || '',
+          createdBy: previous.createdBy || item.createdBy
+        });
+      });
+      repo.writeCredentials(spreadsheet, next);
+      repo.appendEvent(spreadsheet, {
+        id: createId(),
+        timestamp: now,
+        actorUserId: userId,
+        targetUserId: userId,
+        eventType: 'credential_restore',
+        result: 'ok',
+        reason: 'email_failed',
+        requestId: String(input && input.requestId || '')
+      });
+      return { ok: true };
     });
   }
 
@@ -455,6 +499,155 @@ function createAuthStore(dependencies) {
     });
   }
 
+  var AUTH_RESET_TTL_MS = 30 * 60 * 1000;
+  var AUTH_RESET_TOKEN_MAX_ROWS = 200;
+
+  function kindAttemptHash(kind, email) {
+    return authHashToken(String(kind || 'login') + ':' + String(email || '').trim().toLowerCase());
+  }
+
+  function isKindThrottled(kind, email) {
+    return guarded(function () {
+      var spreadsheet = open();
+      repo.ensure(spreadsheet);
+      var needle = String(email || '').trim().toLowerCase();
+      if (!needle) return false;
+      var hash = kindAttemptHash(kind, needle);
+      var nowMs = clock().getTime();
+      var records = pruneLoginAttempts(repo.readLoginAttempts(spreadsheet), nowMs);
+      var row = findAttempt(records, hash);
+      if (!row) return false;
+      var until = parseMillis(row.cooldownUntil);
+      return Boolean(until && nowMs < until);
+    });
+  }
+
+  function recordKindFailure(kind, email) {
+    return guarded(function () {
+      var spreadsheet = open();
+      repo.ensure(spreadsheet);
+      var needle = String(email || '').trim().toLowerCase();
+      if (!needle) return { throttled: false };
+      var hash = kindAttemptHash(kind, needle);
+      var nowMs = clock().getTime();
+      var now = stamp();
+      var records = pruneLoginAttempts(repo.readLoginAttempts(spreadsheet), nowMs);
+      var row = findAttempt(records, hash);
+      var until = row ? parseMillis(row.cooldownUntil) : 0;
+      if (until && nowMs < until) {
+        return { throttled: true, failedCount: Number(row.failedCount || 0) };
+      }
+      var windowStart = row ? parseMillis(row.windowStartedAt) : 0;
+      var count = row ? Number(row.failedCount || 0) : 0;
+      if (!windowStart || (nowMs - windowStart) > AUTH_LOGIN_WINDOW_MS) {
+        windowStart = nowMs;
+        count = 0;
+      }
+      count += 1;
+      var cooldown = loginCooldownMs(count);
+      var next = {
+        id: row && row.id ? row.id : createId(),
+        emailHash: hash,
+        failedCount: count,
+        windowStartedAt: nowIso(new Date(windowStart)),
+        cooldownUntil: cooldown ? nowIso(new Date(nowMs + cooldown)) : '',
+        lastAttemptAt: now,
+        updatedAt: now
+      };
+      var written = records.filter(function (item) { return item.emailHash !== hash; });
+      written.push(next);
+      repo.writeLoginAttempts(spreadsheet, pruneLoginAttempts(written, nowMs));
+      return { throttled: Boolean(cooldown), failedCount: count };
+    });
+  }
+
+  function resetTokenHash(email, code) {
+    return authHashToken(String(email || '').trim().toLowerCase() + '|' + String(code || '').trim().toLowerCase());
+  }
+
+  function pruneResetTokens(records, nowMs) {
+    var kept = records.filter(function (item) {
+      if (item.consumedAt) return false;
+      var expires = parseMillis(item.expiresAt);
+      return expires && expires > nowMs;
+    });
+    if (kept.length <= AUTH_RESET_TOKEN_MAX_ROWS) return kept;
+    kept.sort(function (a, b) {
+      return parseMillis(b.createdAt) - parseMillis(a.createdAt);
+    });
+    return kept.slice(0, AUTH_RESET_TOKEN_MAX_ROWS);
+  }
+
+  function issueResetToken(input) {
+    return guarded(function () {
+      var spreadsheet = open();
+      var userId = String(input && input.userId || '').trim();
+      var email = String(input && input.email || '').trim().toLowerCase();
+      if (!userId || !email) throw appError('VALIDATION_ERROR', 'User is not valid.');
+      var code = authGenerateResetCode(keyedOptions(spreadsheet));
+      recordKdfAdvance(spreadsheet);
+      var now = stamp();
+      var nowMs = clock().getTime();
+      var emailHash = emailAttemptHash(email);
+      var next = pruneResetTokens(repo.readResetTokens(spreadsheet), nowMs).map(function (item) {
+        if (item.userId !== userId || item.consumedAt) return item;
+        return Object.assign({}, item, { consumedAt: now });
+      });
+      next.push({
+        id: createId(),
+        userId: userId,
+        emailHash: emailHash,
+        tokenHash: resetTokenHash(email, code.plaintext),
+        createdAt: now,
+        expiresAt: isoPlus(AUTH_RESET_TTL_MS),
+        consumedAt: '',
+        requestId: String(input && input.requestId || '')
+      });
+      repo.writeResetTokens(spreadsheet, next);
+      repo.appendEvent(spreadsheet, {
+        id: createId(),
+        timestamp: now,
+        actorUserId: '',
+        targetUserId: userId,
+        eventType: 'reset_requested',
+        result: 'ok',
+        reason: '',
+        requestId: String(input && input.requestId || '')
+      });
+      return { code: code.plaintext, expiresAt: isoPlus(AUTH_RESET_TTL_MS) };
+    });
+  }
+
+  function consumeResetToken(email, code) {
+    return guarded(function () {
+      var spreadsheet = open();
+      var needle = String(email || '').trim().toLowerCase();
+      var raw = String(code || '').trim().toLowerCase();
+      if (!needle || !raw) return { ok: false, userId: '' };
+      var hash = resetTokenHash(needle, raw);
+      var nowMs = clock().getTime();
+      var now = stamp();
+      var records = repo.readResetTokens(spreadsheet);
+      var found = null;
+      var i;
+      for (i = 0; i < records.length; i += 1) {
+        var item = records[i];
+        if (item.consumedAt) continue;
+        if (!authTimingSafeEqual(authHexToBytes(item.tokenHash), authHexToBytes(hash))) continue;
+        found = item;
+        break;
+      }
+      if (!found) return { ok: false, userId: '' };
+      if (parseMillis(found.expiresAt) <= nowMs) return { ok: false, userId: '' };
+      var next = records.map(function (item) {
+        if (item.id !== found.id) return item;
+        return Object.assign({}, item, { consumedAt: now });
+      });
+      repo.writeResetTokens(spreadsheet, next);
+      return { ok: true, userId: found.userId };
+    });
+  }
+
   function ensureSheets() {
     return guarded(function () {
       repo.ensure(open());
@@ -478,6 +671,7 @@ function createAuthStore(dependencies) {
     ensureSheets: ensureSheets,
     issueCredential: issueCredential,
     rotateCredential: rotateCredential,
+    restoreCredentialVerifier: restoreCredentialVerifier,
     verifyCredential: verifyCredential,
     issueSession: issueSession,
     validateSession: validateSession,
@@ -487,8 +681,15 @@ function createAuthStore(dependencies) {
     isLoginThrottled: isLoginThrottled,
     recordLoginFailure: recordLoginFailure,
     clearLoginFailures: clearLoginFailures,
+    isKindThrottled: isKindThrottled,
+    recordKindFailure: recordKindFailure,
+    issueResetToken: issueResetToken,
+    consumeResetToken: consumeResetToken,
     readEvents: readEvents,
     readCredentials: readCredentials,
-    readSessions: readSessions
+    readSessions: readSessions,
+    readResetTokens: function () {
+      return repo.readResetTokens(open());
+    }
   };
 }

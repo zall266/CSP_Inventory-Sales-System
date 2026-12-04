@@ -1,5 +1,5 @@
 import { type FormEvent, useMemo, useState } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { Eye, EyeOff, LoaderCircle } from 'lucide-react'
 import { brand, demoBusiness } from '@/brand'
 import {
@@ -133,6 +133,14 @@ export function LoginPage() {
               {busy ? 'Signing in…' : 'Sign in'}
             </Button>
           </form>
+          <div className="mt-6 flex flex-col gap-2 text-center text-sm text-slate-500 sm:flex-row sm:justify-between">
+            <Link to="/register" className="font-medium text-indigo-600 hover:text-indigo-500" data-login-register>
+              Request access
+            </Link>
+            <Link to="/forgot-password" className="font-medium text-indigo-600 hover:text-indigo-500" data-login-forgot>
+              Forgot password
+            </Link>
+          </div>
         </div>
       </div>
     </div>

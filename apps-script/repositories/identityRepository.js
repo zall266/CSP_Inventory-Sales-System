@@ -53,6 +53,14 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     return value === undefined || value === null ? '' : String(value);
   }
 
+  function normalizeUserStatus(value) {
+    var status = text(value).trim().toLowerCase();
+    if (status === 'pending' || status === 'rejected' || status === 'suspended' || status === 'inactive' || status === 'active') {
+      return status;
+    }
+    return 'active';
+  }
+
   function encodeBase64(bytes) {
     if (typeof Utilities !== 'undefined' && Utilities.base64Encode) return Utilities.base64Encode(bytes);
     if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
@@ -148,7 +156,7 @@ function createIdentityRepository(sheetRepository, driveStorage) {
         roleId: text(row.roleId),
         role: text(row.role),
         departmentId: text(row.departmentId),
-        status: text(row.status) === 'inactive' ? 'inactive' : 'active',
+        status: normalizeUserStatus(row.status),
         lastLogin: text(row.lastLogin),
         createdAt: text(row.createdAt),
         updatedAt: text(row.updatedAt)

@@ -16,7 +16,7 @@ Envelope field `sessionToken` (not `payload`). Actions:
 
 `issueCredential`, `rotateCredential`, `readCredentials`, and sheet hashes are **not** HTTP actions.
 
-AUTH-2 requires a session on every non-public action, including reads, exports, images, and Drive files. Missing, invalid, expired, idle, or revoked tokens fail closed except on the public allowlist: `auth.login`, `system.health`, and `system.ping`. `auth.logout` and `auth.session` require a valid session. Future `auth.register` / `auth.forgotPassword` / `auth.bootstrapOwner` actions are not public.
+AUTH-2 requires a session on every non-public action, including reads, exports, images, and Drive files. Missing, invalid, expired, idle, or revoked tokens fail closed except on the public allowlist: `auth.login`, `auth.register`, `auth.forgotPassword`, `auth.resetPassword`, `system.health`, and `system.ping`. `auth.logout` and `auth.session` require a valid session. `auth.bootstrapOwner` is not public. AUTH-5 registration starts pending and cannot obtain a session until Owner approval emails a generated lookup secret.
 
 When a session is valid, the router overwrites `payload.actorUserId` from the session. Client role, department, and permissions are never read for authentication.
 
@@ -133,7 +133,7 @@ The router classifies every dispatched action in `auth/actionPermissions.js`. Un
 
 | Classification | Meaning |
 | --- | --- |
-| public | `system.health`, `system.ping`, `auth.login` only |
+| public | `system.health`, `system.ping`, `auth.login`, `auth.register`, `auth.forgotPassword`, `auth.resetPassword` |
 | authenticated | Valid session, active user. Used where the existing service only required a known actor (product/category/customer/supplier writes, master reads). |
 | permission | At least one existing catalog key from `permissionCatalog.js` |
 | owner | Bootstrap/seed only: `identity.bootstrap`, `masters.bootstrap`, `products.bootstrap`, `parties.bootstrap`, `warehouse.bootstrap`, `boms.bootstrap` |
@@ -262,6 +262,48 @@ When bootstrap reports failure **and** rolls identity back, there is no active `
 ## Login abuse protection
 
 `AuthLoginAttempts` stores SHA-256 of the normalized email, a failed-count window (15 minutes), and a cooldown (1–15 minutes, doubling after the 5th failure). Rows are pruned to 200 / 24 hours. Messages stay generic (`Email or password is incorrect.`). Plaintext email and password are not stored. Apps Script does not provide a trustworthy client IP, so throttling is per email hash only. `auth.login` holds `LockService.getScriptLock()` for the whole attempt so throttle check, credential verify, failure increment, and cooldown cannot interleave across executions. Nested auth-store writes reuse that lock (`scriptLockDepth`). A failure recorded while a cooldown is already active does not reset the counter. This is not an account lockout: a successful login after cooldown clears the row.
+
+## AUTH-5 staff self-registration, Owner approval, and password reset
+
+Staff register themselves. The Owner approves or rejects. The backend emails a generated AUTH-1 lookup secret. Staff do not change it on first login. They reset it themselves later.
+
+### Public HTTP actions
+
+| Action | Token required | Behaviour |
+| --- | --- | --- |
+| `auth.register` | no | Name + email (+ optional note). Always `{ received: true }` with a generic message. Creates or updates a **pending** user. Ignores client `roleId`, `status`, `actorUserId`, and permissions. Does not write Users when identity has no active Owner (protects AUTH-3 bootstrap). |
+| `auth.forgotPassword` | no | Always `{ accepted: true }` with a generic message. Emails an 8-byte / 16-hex one-time code only when the account is **active** and has an active credential. |
+| `auth.resetPassword` | no | Email + code. Invalid/expired/consumed codes are generic `UNAUTHORIZED`. On success, rotates the credential, revokes sessions, emails a new lookup secret, returns `{ reset: true }` with no password. |
+
+### Owner-only HTTP actions
+
+| Action | Behaviour |
+| --- | --- |
+| `users.approve` | Pending user only. Assigns an existing non-Owner role and active department from the Users/Roles/Permission Matrix. Issues an AUTH-1 credential, emails the plaintext once, then activates. Email or credential failure leaves the user pending and revokes any credential just issued. The API never returns the password. |
+| `users.reject` | Pending user only. Sets `rejected` and revokes sessions/credentials. |
+
+`users.update` cannot activate pending or rejected rows. `users.create` remains identity-only (active/inactive, no credential). Permissions stay on roles.
+
+### Status and login
+
+`pending`, `rejected`, `suspended`, and `inactive` cannot obtain or keep a session. `auth.login` and `resolvePrincipal` require `status === 'active'`. Duplicate active emails are rejected. Re-registering a pending email updates the name. Re-registering a rejected email reopens it as pending.
+
+### Email
+
+`MailApp.sendEmail` as the deploying user. Scope: `https://www.googleapis.com/auth/script.send_mail` in `appsscript.json`. Fail closed if `MailApp` is missing or `sendEmail` throws. Do not log subject or body. Do not persist plaintext passwords or reset codes in Sheets, AuthEvents, audit rows, or API responses.
+
+The next DEV Apps Script deploy must re-authorize `script.send_mail`. This repository change does not clasp-push.
+
+### Reset tokens
+
+Sheet `AuthResetTokens`: hashed email, hashed `email\|code`, expiry (30 minutes), consumedAt. Previous unused tokens for the same user are consumed on a new request. Rate limit uses `AuthLoginAttempts` with a kind prefix (`register`, `reset`, `reset-confirm`).
+
+### Residual risks
+
+- Apps Script has no Web Crypto CSPRNG; generated secrets use the AUTH-1 pepper-keyed KDF.
+- `MailApp` sends as the deploying Google account. The password or reset code appears in that account's Gmail Sent folder. Use a dedicated deployer account, not a personal Owner mailbox.
+- If the new-password email fails after rotate, AUTH-5 restores the previous password verifier. The reset code is already consumed, so the staff member must request Forgot Password again, but the previous password still works. If restore itself fails, the account stays active with an undelivered secret and they must Forgot Password again.
+- Timing of mail send vs skip can weakly hint whether an email is active. Response bodies stay generic.
 
 ## Residual Apps Script limits
 

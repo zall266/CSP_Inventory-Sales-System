@@ -370,10 +370,15 @@ test('no secrets appear in logs, audit rows, or HTTP responses', () => {
 
 test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
   const backend = empty()
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'auth.register']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner']) {
     const anon = call(backend, action, ownerInput(), { anonymous: true })
     assert.equal(anon.error.code, 'UNAUTHORIZED', action)
   }
+  const register = call(backend, 'auth.register', ownerInput(), { anonymous: true })
+  assert.equal(register.ok, true)
+  assert.equal(register.data.received, true)
+  const usersSheet = backend.spreadsheet.store.Users || []
+  assert.equal(usersSheet.length <= 1, true)
   const created = backend.identity.bootstrapFirstOwner(ownerInput())
   const login = call(backend, 'auth.login', {
     email: 'aina@coolslurppy.my',

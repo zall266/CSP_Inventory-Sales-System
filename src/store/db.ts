@@ -165,6 +165,7 @@ import {
   roleName,
 } from '@/features/settings/permissions'
 import {
+  canApproveRegistrations,
   canAssignRole,
   canChangeUserRole,
   canCreateRole,
@@ -3287,6 +3288,10 @@ export const db = {
     const actor = currentUser(state)
     const target = state.users.find((item) => item.id === id)
     if (!target) return false
+    if (target.status === 'pending' || target.status === 'rejected') {
+      toast('Pending registrations must be approved or rejected.', undefined, 'warning')
+      return false
+    }
     if (!canEditUserRecord(state, actor) && patch.status === undefined) {
       toast('Permission denied', 'You cannot edit users.', 'danger')
       return false
@@ -3372,6 +3377,91 @@ export const db = {
       },
     })
     toast('User updated', nextName)
+    return true
+  },
+
+  approvePendingUser(id: string, input: { roleId: string; departmentId: string }) {
+    const actor = currentUser(state)
+    if (!canApproveRegistrations(state, actor)) {
+      toast('Permission denied', 'Only the Owner can approve registrations.', 'danger')
+      return false
+    }
+    const target = state.users.find((item) => item.id === id)
+    if (!target || target.status !== 'pending') {
+      toast('That registration is not pending', undefined, 'warning')
+      return false
+    }
+    const role = roleById(state, input.roleId)
+    if (!role || role.status !== 'active' || isOwnerRole(role)) {
+      toast('Choose an existing non-Owner role', undefined, 'warning')
+      return false
+    }
+    const department = state.departments.find((item) => item.id === input.departmentId && item.status === 'active')
+    if (!department) {
+      toast('Department is required', 'Choose an active department.', 'warning')
+      return false
+    }
+    const stamp = nowIso()
+    setData({
+      users: state.users.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              roleId: role.id,
+              role: role.legacyRole,
+              departmentId: department.id,
+              status: 'active',
+              updatedAt: stamp,
+            }
+          : item,
+      ),
+      userAuditLogs: [
+        makeAudit({
+          action: 'user_approved',
+          userId: target.id,
+          userName: target.name,
+          field: 'status',
+          oldValue: 'pending',
+          newValue: 'active',
+          changedBy: actor.name,
+        }),
+        ...(state.userAuditLogs ?? []),
+      ],
+    })
+    queueIdentityWrite('users.approve', { id, roleId: role.id, departmentId: department.id })
+    toast('Registration approved', 'A generated password was emailed. It is not shown here.')
+    return true
+  },
+
+  rejectPendingUser(id: string) {
+    const actor = currentUser(state)
+    if (!canApproveRegistrations(state, actor)) {
+      toast('Permission denied', 'Only the Owner can reject registrations.', 'danger')
+      return false
+    }
+    const target = state.users.find((item) => item.id === id)
+    if (!target || target.status !== 'pending') {
+      toast('That registration is not pending', undefined, 'warning')
+      return false
+    }
+    const stamp = nowIso()
+    setData({
+      users: state.users.map((item) => (item.id === id ? { ...item, status: 'rejected' as const, updatedAt: stamp } : item)),
+      userAuditLogs: [
+        makeAudit({
+          action: 'user_rejected',
+          userId: target.id,
+          userName: target.name,
+          field: 'status',
+          oldValue: 'pending',
+          newValue: 'rejected',
+          changedBy: actor.name,
+        }),
+        ...(state.userAuditLogs ?? []),
+      ],
+    })
+    queueIdentityWrite('users.reject', { id })
+    toast('Registration rejected', target.name)
     return true
   },
 

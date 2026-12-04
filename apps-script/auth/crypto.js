@@ -479,3 +479,10 @@ function authHashToken(token) {
 function authRandomToken(options) {
   return authBytesToHex(authRandomBytes(32, options));
 }
+
+var AUTH_RESET_CODE_BYTES = 8;
+
+function authGenerateResetCode(options) {
+  var raw = authRandomBytes(AUTH_RESET_CODE_BYTES, options);
+  return { plaintext: authBytesToHex(raw), raw: raw };
+}

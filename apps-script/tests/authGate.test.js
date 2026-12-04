@@ -202,11 +202,20 @@ test('every dispatched action is classified and none are left unmapped', () => {
   const publicActions = [...classified].filter((action) => context.getActionAuthorization(action).access === 'public')
   const ownerOnly = [...classified].filter((action) => context.getActionAuthorization(action).access === 'owner')
   const disabled = [...classified].filter((action) => context.getActionAuthorization(action).access === 'disabled')
-  assert.deepEqual(publicActions.sort(), ['auth.login', 'system.health', 'system.ping'])
+  assert.deepEqual(publicActions.sort(), [
+    'auth.forgotPassword',
+    'auth.login',
+    'auth.register',
+    'auth.resetPassword',
+    'system.health',
+    'system.ping',
+  ])
   assert.equal(classified.size, dispatched.size)
   assert.equal(disabled.length, 0)
   assert.ok(ownerOnly.includes('identity.bootstrap'))
-  assert.equal(ownerOnly.length, 6)
+  assert.ok(ownerOnly.includes('users.approve'))
+  assert.ok(ownerOnly.includes('users.reject'))
+  assert.equal(ownerOnly.length, 8)
 })
 
 test('anonymous callers cannot read business data or bootstrap', () => {
@@ -340,12 +349,15 @@ test('expired and revoked sessions cannot call business APIs', () => {
   assert.equal(call(backend, 'users.list', {}, { sessionToken: fresh }).error.code, 'UNAUTHORIZED')
 })
 
-test('public future auth actions are not inferred from the auth. prefix', () => {
+test('unknown auth.* prefixes stay closed; AUTH-5 register is public but cannot mint an Owner', () => {
   const backend = ready()
-  const register = call(backend, 'auth.register', { email: 'x@y.z' }, { anonymous: true })
-  assert.equal(register.error.code, 'UNAUTHORIZED')
-  const owner = call(backend, 'auth.register', { email: 'x@y.z' }, { asUser: 'u-owner' })
-  assert.equal(owner.error.code, 'UNKNOWN_ACTION')
+  const register = call(backend, 'auth.register', { name: 'Pat', email: 'pat@coolslurppy.my' }, { anonymous: true })
+  assert.equal(register.ok, true)
+  assert.equal(register.data.received, true)
+  const users = call(backend, 'users.list', {}, { asUser: 'u-owner' })
+  const pat = users.data.users.find((user) => user.email === 'pat@coolslurppy.my')
+  assert.equal(pat.status, 'pending')
+  assert.equal(pat.roleId, '')
   const bootstrap = call(backend, 'auth.bootstrapOwner', { name: 'Aina', email: 'aina@coolslurppy.my' }, { anonymous: true })
   assert.equal(bootstrap.error.code, 'UNAUTHORIZED')
   const bootstrapAuthed = call(backend, 'auth.bootstrapOwner', { name: 'Aina', email: 'aina@coolslurppy.my' }, { asUser: 'u-owner' })
