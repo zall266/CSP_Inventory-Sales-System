@@ -144,9 +144,10 @@ function bootstrapConfiguredOwner() {
   return result;
 }
 
-// DEV recovery: replace the seeded demo Owner with the real Owner identity.
-// Editor only. Not reachable from doGet/doPost. Copy the returned secret
-// from the execution result. Do not log it. Do not run on PROD.
+// DEV recovery: replace the seeded demo Owner (aina@coolslurppy.my) with the
+// real Owner identity. Finds that user by email so both u-owner and u-aina
+// rows match. Editor only. Not reachable from doGet/doPost. Copy the
+// returned secret from the execution result. Do not log it. Do not run on PROD.
 function replaceDevDemoOwner() {
   return defaultBackend().identity.replaceDevDemoOwner();
 }

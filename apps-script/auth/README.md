@@ -194,7 +194,7 @@ Anyone who can run a function in the Apps Script editor can already read `AUTH_C
 
 ### DEV demo Owner replacement
 
-If identity is already initialized with the seeded demo Owner `aina@coolslurppy.my`, `bootstrapConfiguredOwner()` / `bootstrapFirstOwner` will return `Identity is already initialized.` Do **not** clear Users. On DEV only, run editor function `replaceDevDemoOwner()`. It keeps `u-owner`, updates that row to the real Owner identity, issues a new AUTH-1 credential, and revokes demo Owner sessions. Copy the returned `secret` from the execution result. A second run refuses. Do not run this on PROD. Do not change `AUTH_CREDENTIAL_PEPPER`. If it says to re-issue, run `reissueOwnerCredential()`.
+If identity is already initialized with the seeded demo Owner `aina@coolslurppy.my`, `bootstrapConfiguredOwner()` / `bootstrapFirstOwner` will return `Identity is already initialized.` Do **not** clear Users. On DEV only, run editor function `replaceDevDemoOwner()`. It finds the active demo user by that email (AUTH-3 `u-owner` or frontend-seed `u-aina`), keeps that id, updates name/email, issues a new AUTH-1 credential, and revokes demo Owner sessions. Copy the returned `secret` from the execution result. A second run refuses. Do not run this on PROD. Do not change `AUTH_CREDENTIAL_PEPPER`. If it says to re-issue, run `reissueOwnerCredential()`.
 
 ### What it creates
 

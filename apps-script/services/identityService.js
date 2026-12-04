@@ -1027,10 +1027,11 @@ function createIdentityService(deps) {
   }
 
   // One-time DEV recovery: replace the seeded demo Owner (aina@coolslurppy.my)
-  // with the real Owner identity. Editor only. Not an HTTP action. Keeps
-  // u-owner, roles, departments, permissions, and unrelated users. Issues a
-  // fresh AUTH-1 credential and revokes demo Owner sessions. Repeat runs
-  // refuse after the demo email is gone.
+  // with the real Owner identity. Editor only. Not an HTTP action. Finds the
+  // active demo user by email so both AUTH-3 `u-owner` and frontend-seed
+  // `u-aina` rows match, then keeps that id, roles, departments, permissions,
+  // and unrelated users. Issues a fresh AUTH-1 credential and revokes demo
+  // Owner sessions. Repeat runs refuse after the demo email is gone.
   var DEV_DEMO_OWNER_EMAIL = 'aina@coolslurppy.my';
   var DEV_REAL_OWNER_NAME = 'Faizal Razak';
   var DEV_REAL_OWNER_EMAIL = 'muhammadfaizal.razak@gmail.com';
@@ -1050,6 +1051,49 @@ function createIdentityService(deps) {
     repository.writeAudits(spreadsheet, audits);
   }
 
+  function recoveryLooksLikeOwner(snapshot, user) {
+    if (!user) return false;
+    if (isOwnerUser(snapshot, user)) return true;
+    if (text(user.role).trim().toLowerCase() === 'owner') return true;
+    if (text(user.roleId).trim() === 'role-owner') return true;
+    var role = roleById(snapshot, text(user.roleId).trim());
+    if (!role) return false;
+    return isOwnerRole(role) || text(role.name).trim().toLowerCase() === 'owner' || text(role.legacyRole).trim().toLowerCase() === 'owner';
+  }
+
+  function findActiveUserByEmail(snapshot, email) {
+    var found = null;
+    var i;
+    var user;
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      if (text(user.email).trim().toLowerCase() !== email) continue;
+      if (text(user.status).trim().toLowerCase() !== 'active') continue;
+      if (found) throw appError('CONFLICT', 'The Owner account is not available.');
+      found = user;
+    }
+    return found;
+  }
+
+  function findActiveOwnerAccount(snapshot) {
+    var byId = null;
+    var byRole = null;
+    var byTarget = null;
+    var i;
+    var user;
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      if (text(user.status).trim().toLowerCase() !== 'active') continue;
+      if (text(user.id).trim() === 'u-owner') byId = user;
+      if (text(user.email).trim().toLowerCase() === targetEmail) byTarget = user;
+      if (!byRole && recoveryLooksLikeOwner(snapshot, user)) byRole = user;
+    }
+    if (byId && recoveryLooksLikeOwner(snapshot, byId)) return byId;
+    if (byTarget) return byTarget;
+    return byRole || byId;
+  }
+
   function replaceDevDemoOwner() {
     if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
     requireDevEnvironment();
@@ -1063,15 +1107,16 @@ function createIdentityService(deps) {
       if (!identityIsInitialized(snapshot)) {
         throw appError('CONFLICT', 'Identity is not initialized.');
       }
-      var owner = null;
-      var i;
-      for (i = 0; i < snapshot.users.length; i += 1) {
-        if (snapshot.users[i].id === 'u-owner') {
-          owner = snapshot.users[i];
-          break;
+      var owner = findActiveUserByEmail(snapshot, demoEmail);
+      if (!owner) {
+        var currentOwner = findActiveOwnerAccount(snapshot);
+        var currentOwnerEmail = currentOwner ? text(currentOwner.email).trim().toLowerCase() : '';
+        if (currentOwnerEmail === targetEmail) {
+          throw appError('CONFLICT', 'The demo Owner has already been replaced.');
         }
-      }
-      if (!owner || owner.status !== 'active' || !isOwnerUser(snapshot, owner)) {
+        if (currentOwner) {
+          throw appError('CONFLICT', 'The active Owner is not the DEV demo account.');
+        }
         throw appError('CONFLICT', 'The Owner account is not available.');
       }
       var currentEmail = text(owner.email).trim().toLowerCase();
@@ -1081,6 +1126,7 @@ function createIdentityService(deps) {
       if (currentEmail !== demoEmail) {
         throw appError('CONFLICT', 'The active Owner is not the DEV demo account.');
       }
+      var i;
       for (i = 0; i < snapshot.users.length; i += 1) {
         if (snapshot.users[i].id !== owner.id && text(snapshot.users[i].email).trim().toLowerCase() === targetEmail) {
           throw appError('CONFLICT', 'The target Owner email already exists.');
@@ -1173,15 +1219,8 @@ function createIdentityService(deps) {
       if (!identityIsInitialized(snapshot)) {
         throw appError('CONFLICT', 'Identity is not initialized.');
       }
-      var user = null;
-      var i;
-      for (i = 0; i < snapshot.users.length; i += 1) {
-        if (snapshot.users[i].id === 'u-owner') {
-          user = snapshot.users[i];
-          break;
-        }
-      }
-      if (!user || user.status !== 'active' || !isOwnerUser(snapshot, user)) {
+      var user = findActiveOwnerAccount(snapshot);
+      if (!user) {
         throw appError('CONFLICT', 'The Owner account is not available.');
       }
       var issued = authStore.issueCredential({
