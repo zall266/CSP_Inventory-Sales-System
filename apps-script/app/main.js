@@ -144,6 +144,13 @@ function bootstrapConfiguredOwner() {
   return result;
 }
 
+// DEV recovery: replace the seeded demo Owner with the real Owner identity.
+// Editor only. Not reachable from doGet/doPost. Copy the returned secret
+// from the execution result. Do not log it. Do not run on PROD.
+function replaceDevDemoOwner() {
+  return defaultBackend().identity.replaceDevDemoOwner();
+}
+
 // AUTH-3 recovery: Owner already exists but the bootstrap secret was not
 // returned. Do not re-run bootstrapFirstOwner. Copy the new secret from the
 // execution result. Do not log it.
