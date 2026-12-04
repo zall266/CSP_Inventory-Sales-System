@@ -1036,13 +1036,13 @@ function createIdentityService(deps) {
   var DEV_REAL_OWNER_NAME = 'Faizal Razak';
   var DEV_REAL_OWNER_EMAIL = 'muhammadfaizal.razak@gmail.com';
 
-  function requireDevEnvironment() {
+  function requireDevEnvironment(message) {
     if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) {
       throw appError('INTERNAL_ERROR', 'Script Properties are not available.');
     }
     var environment = PropertiesService.getScriptProperties().getProperty('ENVIRONMENT');
     if (String(environment || '') !== 'DEV') {
-      throw appError('FORBIDDEN', 'Demo Owner replacement is allowed on DEV only.');
+      throw appError('FORBIDDEN', message || 'Demo Owner replacement is allowed on DEV only.');
     }
   }
 
@@ -1249,11 +1249,155 @@ function createIdentityService(deps) {
     });
   }
 
+  function captureCredentialVerifier(record) {
+    if (!record || !record.secretHash) return null;
+    return {
+      algorithm: record.algorithm,
+      secretHash: record.secretHash,
+      rotatedAt: record.rotatedAt,
+      updatedAt: record.updatedAt,
+      createdBy: record.createdBy
+    };
+  }
+
+  function findOwnerForCredentialEmail(snapshot) {
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    var activeOwner = null;
+    var inactiveOwner = null;
+    var emailUser = null;
+    var i;
+    var user;
+    var status;
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      status = text(user.status).trim().toLowerCase();
+      if (text(user.email).trim().toLowerCase() === targetEmail) {
+        if (emailUser && emailUser.id !== user.id) {
+          throw appError('CONFLICT', 'The Owner account is not available.');
+        }
+        emailUser = user;
+      }
+      if (!recoveryLooksLikeOwner(snapshot, user)) continue;
+      if (status === 'active') {
+        if (!activeOwner || text(user.id).trim() === 'u-owner') activeOwner = user;
+      } else if (!inactiveOwner) {
+        inactiveOwner = user;
+      }
+    }
+    if (emailUser && recoveryLooksLikeOwner(snapshot, emailUser) && text(emailUser.status).trim().toLowerCase() === 'active') {
+      return emailUser;
+    }
+    if (activeOwner) return activeOwner;
+    if (emailUser) return emailUser;
+    return inactiveOwner;
+  }
+
+  function requireVerifiedOwnerForEmail(snapshot) {
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    var user = findOwnerForCredentialEmail(snapshot);
+    if (!user) throw appError('CONFLICT', 'The Owner account is not available.');
+    if (text(user.status).trim().toLowerCase() !== 'active') {
+      throw appError('CONFLICT', 'The Owner account is not active.');
+    }
+    if (!recoveryLooksLikeOwner(snapshot, user)) {
+      throw appError('FORBIDDEN', 'Only the Owner account can use this recovery.');
+    }
+    if (text(user.email).trim().toLowerCase() !== targetEmail) {
+      throw appError('CONFLICT', 'The Owner email does not match the verified DEV Owner mailbox.');
+    }
+    return user;
+  }
+
+  // DEV recovery: mint a new AUTH-1 Owner password and email it to the
+  // verified Owner mailbox. Editor only. Not an HTTP action. Does not change
+  // the Owner id, role, department, or permissions. Does not return the
+  // plaintext when mail succeeds. Email failure restores the previous
+  // verifier when possible.
+  function reissueOwnerCredentialAndEmail() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    requireDevEnvironment('Owner credential email is allowed on DEV only.');
+    authReadPepper();
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var user = requireVerifiedOwnerForEmail(snapshot);
+      var previous = captureCredentialVerifier(activeCredentialFor(user.id));
+      var issued = authStore.issueCredential({
+        userId: user.id,
+        username: targetEmail,
+        createdBy: user.id,
+        requestId: 'identity.reissueOwnerCredentialAndEmail'
+      });
+      try {
+        var sent = mail.send({
+          to: targetEmail,
+          subject: 'Your ' + text(snapshot.settings && snapshot.settings.businessName || 'StockFlow') + ' sign-in password',
+          body: authPasswordEmailBody(user.name, issued.plaintext, snapshot.settings && snapshot.settings.businessName)
+        });
+        if (!sent || sent.ok !== true) {
+          throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+        }
+      } catch (error) {
+        var restored = false;
+        if (previous && typeof authStore.restoreCredentialVerifier === 'function') {
+          try {
+            authStore.restoreCredentialVerifier({
+              userId: user.id,
+              previous: previous,
+              requestId: 'identity.reissueOwnerCredentialAndEmail'
+            });
+            restored = true;
+          } catch (ignored) {
+            restored = false;
+          }
+        }
+        if (issued) issued.plaintext = '';
+        if (restored) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'The credential email could not be sent. The previous Owner password is still active. Retry reissueOwnerCredentialAndEmail after mail is working.'
+          );
+        }
+        throw appError(
+          'INTERNAL_ERROR',
+          'Owner credential email failed after a new password was stored. The previous password could not be restored. Do not re-run replaceDevDemoOwner. Run reissueOwnerCredential in the editor and copy the secret from the result, or retry reissueOwnerCredentialAndEmail after mail is working.'
+        );
+      }
+      issued.plaintext = '';
+      systemAudit(spreadsheet, {
+        userId: user.id,
+        action: 'identity.reissueOwnerCredentialAndEmail',
+        entityType: 'user',
+        entityId: user.id,
+        reference: targetEmail,
+        before: '',
+        after: 'email_sent',
+        requestId: 'identity.reissueOwnerCredentialAndEmail'
+      });
+      return {
+        ok: true,
+        email: targetEmail,
+        message: 'Credential email sent.',
+        user: {
+          id: user.id,
+          roleId: user.roleId,
+          departmentId: user.departmentId,
+          status: user.status
+        }
+      };
+    });
+  }
+
   return {
     canHandle: canHandle,
     dispatch: dispatch,
     bootstrapFirstOwner: bootstrapFirstOwner,
     replaceDevDemoOwner: replaceDevDemoOwner,
-    reissueOwnerCredential: reissueOwnerCredential
+    reissueOwnerCredential: reissueOwnerCredential,
+    reissueOwnerCredentialAndEmail: reissueOwnerCredentialAndEmail
   };
 }

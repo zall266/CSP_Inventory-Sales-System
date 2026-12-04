@@ -370,7 +370,7 @@ test('no secrets appear in logs, audit rows, or HTTP responses', () => {
 
 test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
   const backend = empty()
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner', 'auth.replaceDevDemoOwner', 'identity.replaceDevDemoOwner']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner', 'auth.replaceDevDemoOwner', 'identity.replaceDevDemoOwner', 'auth.reissueOwnerCredentialAndEmail', 'identity.reissueOwnerCredentialAndEmail']) {
     const anon = call(backend, action, ownerInput(), { anonymous: true })
     assert.equal(anon.error.code, 'UNAUTHORIZED', action)
   }
@@ -385,7 +385,7 @@ test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
     password: created.secret,
   }, { anonymous: true })
   assert.equal(login.ok, true)
-  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'identity.reissueOwnerCredential', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner', 'auth.replaceDevDemoOwner', 'identity.replaceDevDemoOwner']) {
+  for (const action of ['auth.bootstrapOwner', 'identity.bootstrapFirstOwner', 'identity.reissueOwnerCredential', 'auth.bootstrapConfiguredOwner', 'identity.bootstrapConfiguredOwner', 'auth.replaceDevDemoOwner', 'identity.replaceDevDemoOwner', 'identity.reissueOwnerCredentialAndEmail', 'auth.reissueOwnerCredentialAndEmail']) {
     const authed = call(backend, action, ownerInput(), { sessionToken: login.data.token })
     assert.equal(authed.error.code, 'UNKNOWN_ACTION', action)
   }
@@ -393,6 +393,7 @@ test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.reissueOwnerCredential'], undefined)
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.bootstrapConfiguredOwner'], undefined)
   assert.equal(backend.context.IDENTITY_ACTIONS['identity.replaceDevDemoOwner'], undefined)
+  assert.equal(backend.context.IDENTITY_ACTIONS['identity.reissueOwnerCredentialAndEmail'], undefined)
   assert.equal(backend.context.getActionAuthorization('identity.bootstrapFirstOwner'), null)
   assert.equal(backend.context.getActionAuthorization('identity.reissueOwnerCredential'), null)
   assert.equal(backend.context.getActionAuthorization('auth.bootstrapOwner'), null)
@@ -400,6 +401,8 @@ test('public HTTP cannot register an Owner or call bootstrapFirstOwner', () => {
   assert.equal(backend.context.getActionAuthorization('auth.bootstrapConfiguredOwner'), null)
   assert.equal(backend.context.getActionAuthorization('identity.replaceDevDemoOwner'), null)
   assert.equal(backend.context.getActionAuthorization('auth.replaceDevDemoOwner'), null)
+  assert.equal(backend.context.getActionAuthorization('identity.reissueOwnerCredentialAndEmail'), null)
+  assert.equal(backend.context.getActionAuthorization('auth.reissueOwnerCredentialAndEmail'), null)
 })
 
 test('editor bootstrapFirstOwner entrypoint creates the same Owner', () => {

@@ -194,7 +194,20 @@ Anyone who can run a function in the Apps Script editor can already read `AUTH_C
 
 ### DEV demo Owner replacement
 
-If identity is already initialized with the seeded demo Owner `aina@coolslurppy.my`, `bootstrapConfiguredOwner()` / `bootstrapFirstOwner` will return `Identity is already initialized.` Do **not** clear Users. On DEV only, run editor function `replaceDevDemoOwner()`. It finds the active demo user by that email (AUTH-3 `u-owner` or frontend-seed `u-aina`), keeps that id, updates name/email, issues a new AUTH-1 credential, and revokes demo Owner sessions. Copy the returned `secret` from the execution result. A second run refuses. Do not run this on PROD. Do not change `AUTH_CREDENTIAL_PEPPER`. If it says to re-issue, run `reissueOwnerCredential()`.
+If identity is already initialized with the seeded demo Owner `aina@coolslurppy.my`, `bootstrapConfiguredOwner()` / `bootstrapFirstOwner` will return `Identity is already initialized.` Do **not** clear Users. On DEV only, run editor function `replaceDevDemoOwner()`. It finds the active demo user by that email (AUTH-3 `u-owner` or frontend-seed `u-aina`), keeps that id, updates name/email, issues a new AUTH-1 credential, and revokes demo Owner sessions. Copy the returned `secret` from the execution result. A second run refuses. Do not run this on PROD. Do not change `AUTH_CREDENTIAL_PEPPER`. If it says to re-issue, run `reissueOwnerCredential()`. If the editor result does not show the secret, run `reissueOwnerCredentialAndEmail()` on DEV instead; that emails a new AUTH-1 password to `muhammadfaizal.razak@gmail.com` and does not return the plaintext on success.
+
+### DEV Owner credential email
+
+On DEV only, editor function `reissueOwnerCredentialAndEmail()` finds the active Owner (`u-aina` or `u-owner`), requires that mailbox to be exactly `muhammadfaizal.razak@gmail.com`, issues a new AUTH-1 credential, revokes Owner sessions, and emails the password with `MailApp` / `createAuthMail`. Success returns `{ ok: true, email, message: "Credential email sent." }` with no secret. It does not change Owner id, role, department, or permissions. It does not change `AUTH_CREDENTIAL_PEPPER`. HTTP cannot call it.
+
+Failure handling:
+
+- Mail send throws or does not confirm: restore the previous credential verifier when one exists. The previous password stays valid. Retry this function after mail works.
+- Mail fails and restore is impossible (no previous verifier, or restore throws): a new hash is stored and unknown. Do **not** run `replaceDevDemoOwner`. Run `reissueOwnerCredential()` and copy the secret from the editor result, or fix mail and retry `reissueOwnerCredentialAndEmail()`.
+- Concurrent runs share `LockService.getScriptLock()`. A caller that cannot get the lock gets `CONFLICT` and sends no mail.
+- Non-DEV, inactive Owner, non-Owner, or a different Owner email: refuse before issuance.
+
+Do not `Logger.log` the password. Do not paste it into Sheets, git, chat, or frontend code. Sign in on the DEV site with that email and the emailed password.
 
 ### What it creates
 

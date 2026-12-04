@@ -158,3 +158,11 @@ function replaceDevDemoOwner() {
 function reissueOwnerCredential() {
   return defaultBackend().identity.reissueOwnerCredential();
 }
+
+// DEV recovery: mint a new Owner password and email it to the verified
+// Owner mailbox. Editor only. Not reachable from doGet/doPost. On success
+// the execution result does not include the plaintext. Do not log it.
+// Do not run on PROD.
+function reissueOwnerCredentialAndEmail() {
+  return defaultBackend().identity.reissueOwnerCredentialAndEmail();
+}
