@@ -186,10 +186,11 @@ Anyone who can run a function in the Apps Script editor can already read `AUTH_C
 
 1. Confirm Script Properties include `ENVIRONMENT`, `SPREADSHEET_ID`, `DRIVE_ROOT_ID`, `TIMEZONE`, and `AUTH_CREDENTIAL_PEPPER` (see pepper provisioning above).
 2. Run `initializeFoundation` once from the editor if AuditLogs / Idempotency / Counters do not exist.
-3. Open the existing DEV Apps Script project as an editor. Run `bootstrapFirstOwner(name, email)`.
-4. Copy the returned `secret` from the execution **result**. Do not `Logger.log` it. Do not paste it into Sheets, git, chat, or frontend code.
-5. If the run fails with a message to re-issue the Owner credential, run `reissueOwnerCredential()` instead of bootstrap. Copy that new secret from the result.
-6. Sign in later through AUTH-1 `auth.login` with that email and secret. AUTH-4 will hold the session token in `sessionStorage`.
+3. Open the existing DEV Apps Script project as an editor. The editor **Run** control does not pass function arguments, so do not run `bootstrapFirstOwner(name, email)` from the dropdown.
+4. Set temporary Script Properties `OWNER_BOOTSTRAP_NAME` and `OWNER_BOOTSTRAP_EMAIL`. Do not put those values in git. Run `bootstrapConfiguredOwner()`. That wrapper reads the properties and calls `bootstrapFirstOwner`. On success it deletes only those two properties. On failure it leaves them in place. Do not change `AUTH_CREDENTIAL_PEPPER`.
+5. Copy the returned `secret` from the execution **result**. Do not `Logger.log` it. Do not paste it into Sheets, git, chat, or frontend code.
+6. If the run fails with a message to re-issue the Owner credential, run `reissueOwnerCredential()` instead of bootstrap. Copy that new secret from the result.
+7. Sign in later through AUTH-1 `auth.login` with that email and secret. AUTH-4 will hold the session token in `sessionStorage`.
 
 ### What it creates
 
