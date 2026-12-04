@@ -40,6 +40,7 @@ function app(options = {}) {
   const spreadsheet = createFakeSpreadsheet()
   const drive = createFakeDrive('drive-id')
   const mailbox = options.mailbox || []
+  const clock = options.clock || { now: Date.now() }
   const sendMail = options.sendMail || ((message) => { mailbox.push(message) })
   const context = loadBackend({
     PropertiesService: { getScriptProperties: () => options.properties || authDevProperties() },
@@ -68,7 +69,8 @@ function app(options = {}) {
     idempotency: context.createIdempotencyService(sheets),
     foundation: context.createFoundationService(sheets),
     mailbox,
-  }, { defaultActorId: 'u-owner', sendMail, mailbox })
+  }, { defaultActorId: 'u-owner', sendMail, mailbox, now: () => new Date(clock.now) })
+  backend.clock = clock
   backend.foundation.initialize()
   seedIdentity(backend, identityPayload())
   backend.authStore.issueCredential({
@@ -103,6 +105,22 @@ function call(backend, action, payload, extra = {}) {
 function secretsIn(value) {
   const text = JSON.stringify(value).toLowerCase()
   return text.includes('plaintext') || text.includes('"secret"') || text.includes('pepper')
+}
+
+function listUsers(backend) {
+  return backend.identity.dispatch({
+    v: 1, requestId: 'list', action: 'users.list', payload: { actorUserId: 'u-owner' },
+  }).data.users
+}
+
+function hexPassword(body) {
+  const match = String(body || '').match(/^[0-9a-f]{64}$/m)
+  return match ? match[0] : ''
+}
+
+function hexCode(body) {
+  const match = String(body || '').match(/[0-9a-f]{16}/)
+  return match ? match[0] : ''
 }
 
 test('self-registration creates a pending user who cannot log in', () => {
@@ -310,4 +328,305 @@ test('deactivating an active user revokes sessions', () => {
   assert.equal(updated.ok, true)
   const session = call(backend, 'auth.session', {}, { sessionToken: login.data.token })
   assert.equal(session.ok, false)
+})
+
+test('invalid or empty registration fields are rejected', () => {
+  const backend = app()
+  const empty = call(backend, 'auth.register', { name: '', email: '' }, { anonymous: true })
+  const noName = call(backend, 'auth.register', { name: '  ', email: 'pat@coolslurppy.my' }, { anonymous: true })
+  const badEmail = call(backend, 'auth.register', { name: 'Pat', email: 'not-an-email' }, { anonymous: true })
+  for (const result of [empty, noName, badEmail]) {
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, 'VALIDATION_ERROR')
+  }
+  assert.equal(listUsers(backend).some((user) => user.email === 'pat@coolslurppy.my'), false)
+})
+
+test('pending users cannot call protected APIs even with a minted session row', () => {
+  const backend = app()
+  call(backend, 'auth.register', { name: 'Pending Api', email: 'pending-api@coolslurppy.my' }, { anonymous: true })
+  const pending = listUsers(backend).find((user) => user.email === 'pending-api@coolslurppy.my')
+  const token = backend.authStore.issueSession({ userId: pending.id }).token
+  const identity = call(backend, 'identity.get', {}, { sessionToken: token })
+  const products = call(backend, 'products.list', {}, { sessionToken: token })
+  assert.equal(identity.ok, false)
+  assert.equal(identity.error.code, 'UNAUTHORIZED')
+  assert.equal(products.ok, false)
+  assert.equal(products.error.code, 'UNAUTHORIZED')
+})
+
+test('inactive and suspended accounts cannot log in or reset', () => {
+  const mailbox = []
+  const backend = app({ mailbox })
+  const password = backend.staffSecret.plaintext
+  const inactive = call(backend, 'users.update', { id: 'u-staff', patch: { status: 'inactive' } })
+  assert.equal(inactive.ok, true)
+  const inactiveLogin = call(backend, 'auth.login', { email: 'staff@coolslurppy.my', password }, { anonymous: true })
+  assert.equal(inactiveLogin.ok, false)
+  assert.equal(inactiveLogin.error.message, 'Email or password is incorrect.')
+  const forgotInactive = call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  assert.equal(forgotInactive.ok, true)
+  assert.equal(mailbox.length, 0)
+  call(backend, 'users.update', { id: 'u-staff', patch: { status: 'active' } })
+  const suspended = call(backend, 'users.update', { id: 'u-staff', patch: { status: 'suspended' } })
+  assert.equal(suspended.ok, true)
+  const suspendedLogin = call(backend, 'auth.login', { email: 'staff@coolslurppy.my', password }, { anonymous: true })
+  assert.equal(suspendedLogin.ok, false)
+  const forgotSuspended = call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  assert.equal(forgotSuspended.data.message, forgotInactive.data.message)
+  assert.equal(mailbox.length, 0)
+})
+
+test('anonymous, staff, and supervisor cannot approve or reject', () => {
+  const backend = app()
+  call(backend, 'auth.register', { name: 'Wait', email: 'gate@coolslurppy.my' }, { anonymous: true })
+  const pending = listUsers(backend).find((user) => user.email === 'gate@coolslurppy.my')
+  const createdRole = call(backend, 'roles.create', { name: 'Supervisor', description: 'Lead' })
+  assert.equal(createdRole.ok, true, createdRole.error && createdRole.error.message)
+  const supervisorRole = createdRole.data.roles.find((role) => role.name === 'Supervisor')
+  const createdUser = call(backend, 'users.create', {
+    name: 'Supervisor',
+    email: 'supervisor@coolslurppy.my',
+    roleId: supervisorRole.id,
+    departmentId: 'dept-sales',
+  })
+  assert.equal(createdUser.ok, true, createdUser.error && createdUser.error.message)
+  const supervisor = createdUser.data.users.find((user) => user.email === 'supervisor@coolslurppy.my')
+  backend.authStore.issueCredential({
+    userId: supervisor.id,
+    username: supervisor.email,
+    createdBy: 'setup',
+  })
+  const anon = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales',
+  }, { anonymous: true })
+  const staff = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales', actorUserId: 'u-owner',
+  }, { asUser: 'u-staff' })
+  const supervisorApprove = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales',
+  }, { asUser: supervisor.id })
+  const supervisorReject = call(backend, 'users.reject', { id: pending.id }, { asUser: supervisor.id })
+  assert.equal(anon.error.code, 'UNAUTHORIZED')
+  assert.equal(staff.error.code, 'FORBIDDEN')
+  assert.equal(supervisorApprove.error.code, 'FORBIDDEN')
+  assert.equal(supervisorReject.error.code, 'FORBIDDEN')
+  assert.equal(listUsers(backend).find((user) => user.id === pending.id).status, 'pending')
+})
+
+test('approval requires an existing active role and department, not Owner', () => {
+  const backend = app()
+  call(backend, 'auth.register', { name: 'Role Check', email: 'rolecheck@coolslurppy.my' }, { anonymous: true })
+  const pending = listUsers(backend).find((user) => user.email === 'rolecheck@coolslurppy.my')
+  call(backend, 'roles.create', { name: 'Temp Role', description: '', status: 'active' })
+  const temp = listUsers(backend) && backend.identity.dispatch({
+    v: 1, requestId: 'get', action: 'identity.get', payload: { actorUserId: 'u-owner' },
+  }).data.roles.find((role) => role.name === 'Temp Role')
+  call(backend, 'roles.setStatus', { id: temp.id, status: 'inactive' })
+  const inactiveRole = call(backend, 'users.approve', {
+    id: pending.id, roleId: temp.id, departmentId: 'dept-sales',
+  })
+  const missingRole = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-missing', departmentId: 'dept-sales',
+  })
+  const missingDept = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-missing',
+  })
+  assert.equal(inactiveRole.ok, false)
+  assert.equal(missingRole.ok, false)
+  assert.equal(missingDept.ok, false)
+})
+
+test('duplicate approval cannot mint a second active credential', () => {
+  const mailbox = []
+  const backend = app({ mailbox })
+  call(backend, 'auth.register', { name: 'Once', email: 'once@coolslurppy.my' }, { anonymous: true })
+  const pending = listUsers(backend).find((user) => user.email === 'once@coolslurppy.my')
+  const first = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales',
+  })
+  assert.equal(first.ok, true)
+  const second = call(backend, 'users.approve', {
+    id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales',
+  })
+  assert.equal(second.ok, false)
+  const creds = backend.authStore.readCredentials().filter((item) => item.userId === pending.id && item.status === 'active')
+  assert.equal(creds.length, 1)
+  assert.equal(mailbox.length, 1)
+})
+
+test('generated passwords are unique, hashed in Sheets, and omitted from API, audit, and events', () => {
+  const mailbox = []
+  const backend = app({ mailbox })
+  call(backend, 'auth.register', { name: 'One', email: 'one@coolslurppy.my' }, { anonymous: true })
+  call(backend, 'auth.register', { name: 'Two', email: 'two@coolslurppy.my' }, { anonymous: true })
+  const users = listUsers(backend)
+  const one = users.find((user) => user.email === 'one@coolslurppy.my')
+  const two = users.find((user) => user.email === 'two@coolslurppy.my')
+  const first = call(backend, 'users.approve', { id: one.id, roleId: 'role-staff', departmentId: 'dept-sales' })
+  const second = call(backend, 'users.approve', { id: two.id, roleId: 'role-staff', departmentId: 'dept-sales' })
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  const passwordOne = hexPassword(mailbox[0].body)
+  const passwordTwo = hexPassword(mailbox[1].body)
+  assert.equal(passwordOne.length, 64)
+  assert.equal(passwordTwo.length, 64)
+  assert.notEqual(passwordOne, passwordTwo)
+  const stored = JSON.stringify(backend.spreadsheet.store)
+  const events = JSON.stringify(backend.authStore.readEvents())
+  const audit = JSON.stringify(first.data.userAuditLogs || [])
+  for (const secret of [passwordOne, passwordTwo]) {
+    assert.equal(JSON.stringify(first).includes(secret), false)
+    assert.equal(JSON.stringify(second).includes(secret), false)
+    assert.equal(stored.includes(secret), false)
+    assert.equal(events.includes(secret), false)
+    assert.equal(audit.includes(secret), false)
+  }
+  const hashes = backend.authStore.readCredentials().filter((item) => item.status === 'active').map((item) => item.secretHash)
+  assert.equal(hashes.includes(passwordOne), false)
+  assert.equal(hashes.every((hash) => hash && hash !== passwordOne), true)
+})
+
+test('approved staff can log out and back in without a password-change flag', () => {
+  const mailbox = []
+  const backend = app({ mailbox })
+  call(backend, 'auth.register', { name: 'Stable', email: 'stable@coolslurppy.my' }, { anonymous: true })
+  const pending = listUsers(backend).find((user) => user.email === 'stable@coolslurppy.my')
+  call(backend, 'users.approve', { id: pending.id, roleId: 'role-staff', departmentId: 'dept-sales' })
+  const password = hexPassword(mailbox[0].body)
+  const wrong = call(backend, 'auth.login', { email: 'stable@coolslurppy.my', password: 'abcd'.repeat(16) }, { anonymous: true })
+  assert.equal(wrong.ok, false)
+  assert.equal(wrong.error.message, 'Email or password is incorrect.')
+  const login = call(backend, 'auth.login', { email: 'stable@coolslurppy.my', password }, { anonymous: true })
+  assert.equal(login.ok, true)
+  assert.equal(login.data.mustChange, undefined)
+  assert.equal(login.data.mustChangePassword, undefined)
+  assert.equal(login.data.password, undefined)
+  const logout = call(backend, 'auth.logout', {}, { sessionToken: login.data.token })
+  assert.equal(logout.ok, true)
+  const again = call(backend, 'auth.login', { email: 'stable@coolslurppy.my', password }, { anonymous: true })
+  assert.equal(again.ok, true)
+})
+
+test('staff cannot modify roles or approve by forging the Owner actor id', () => {
+  const backend = app()
+  const renamed = call(backend, 'roles.update', {
+    id: 'role-staff',
+    patch: { name: 'Hacked' },
+    actorUserId: 'u-owner',
+  }, { asUser: 'u-staff' })
+  const perms = call(backend, 'roles.savePermissions', {
+    roleId: 'role-staff',
+    permissions: { 'users.view': true },
+    actorUserId: 'u-owner',
+  }, { asUser: 'u-staff' })
+  assert.equal(renamed.error.code, 'FORBIDDEN')
+  assert.equal(perms.error.code, 'FORBIDDEN')
+})
+
+test('reset codes expire, cannot be reused, and do not activate pending users', () => {
+  const clock = { now: Date.now() }
+  const mailbox = []
+  const backend = app({ mailbox, clock })
+  call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  const code = hexCode(mailbox[0].body)
+  clock.now += 31 * 60 * 1000
+  const expired = call(backend, 'auth.resetPassword', { email: 'staff@coolslurppy.my', code }, { anonymous: true })
+  assert.equal(expired.ok, false)
+  assert.equal(expired.error.message, 'The reset request is not valid.')
+  const stillOld = call(backend, 'auth.login', {
+    email: 'staff@coolslurppy.my',
+    password: backend.staffSecret.plaintext,
+  }, { anonymous: true })
+  assert.equal(stillOld.ok, true)
+
+  clock.now += 1000
+  mailbox.length = 0
+  call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  const fresh = hexCode(mailbox[0].body)
+  const first = call(backend, 'auth.resetPassword', { email: 'staff@coolslurppy.my', code: fresh }, { anonymous: true })
+  assert.equal(first.ok, true)
+  const reused = call(backend, 'auth.resetPassword', { email: 'staff@coolslurppy.my', code: fresh }, { anonymous: true })
+  assert.equal(reused.ok, false)
+  assert.equal(reused.data, null)
+
+  mailbox.length = 0
+  call(backend, 'auth.register', { name: 'Pending Reset', email: 'pending-reset@coolslurppy.my' }, { anonymous: true })
+  const pendingForgot = call(backend, 'auth.forgotPassword', { email: 'pending-reset@coolslurppy.my' }, { anonymous: true })
+  assert.equal(pendingForgot.data.accepted, true)
+  assert.equal(mailbox.length, 0)
+  const pendingReset = call(backend, 'auth.resetPassword', {
+    email: 'pending-reset@coolslurppy.my',
+    code: 'deadbeefdeadbeef',
+  }, { anonymous: true })
+  assert.equal(pendingReset.ok, false)
+  assert.equal(listUsers(backend).find((user) => user.email === 'pending-reset@coolslurppy.my').status, 'pending')
+})
+
+test('forgot-password repeats are rate-limited without changing the generic response', () => {
+  const mailbox = []
+  const backend = app({ mailbox })
+  const messages = []
+  for (let i = 0; i < 6; i += 1) {
+    const result = call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+    assert.equal(result.ok, true)
+    messages.push(result.data.message)
+  }
+  assert.equal(new Set(messages).size, 1)
+  assert.equal(mailbox.length, 5)
+})
+
+test('reset email failure restores the previous password and does not leak the new secret', () => {
+  let calls = 0
+  const mailbox = []
+  const backend = app({
+    mailbox,
+    sendMail(message) {
+      calls += 1
+      if (calls === 1) {
+        mailbox.push(message)
+        return
+      }
+      throw new Error('smtp down')
+    },
+  })
+  const oldPassword = backend.staffSecret.plaintext
+  call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  const code = hexCode(mailbox[0].body)
+  const reset = call(backend, 'auth.resetPassword', { email: 'staff@coolslurppy.my', code }, { anonymous: true })
+  assert.equal(reset.ok, false)
+  assert.equal(reset.error.code, 'INTERNAL_ERROR')
+  assert.equal(secretsIn(reset), false)
+  const oldLogin = call(backend, 'auth.login', { email: 'staff@coolslurppy.my', password: oldPassword }, { anonymous: true })
+  assert.equal(oldLogin.ok, true, oldLogin.error && oldLogin.error.message)
+})
+
+test('forgot email failure does not leave a usable reset code', () => {
+  const backend = app({
+    sendMail() {
+      throw new Error('smtp down')
+    },
+  })
+  const forgot = call(backend, 'auth.forgotPassword', { email: 'staff@coolslurppy.my' }, { anonymous: true })
+  assert.equal(forgot.ok, true)
+  const unused = backend.authStore.readResetTokens().filter((item) => !item.consumedAt)
+  assert.equal(unused.length, 0)
+})
+
+test('login throttles repeated failures for an approved mailbox', () => {
+  const backend = app()
+  for (let i = 0; i < 5; i += 1) {
+    const failed = call(backend, 'auth.login', {
+      email: 'staff@coolslurppy.my',
+      password: '0000'.repeat(16),
+    }, { anonymous: true })
+    assert.equal(failed.ok, false)
+    assert.equal(failed.error.message, 'Email or password is incorrect.')
+  }
+  const throttled = call(backend, 'auth.login', {
+    email: 'staff@coolslurppy.my',
+    password: backend.staffSecret.plaintext,
+  }, { anonymous: true })
+  assert.equal(throttled.ok, false)
+  assert.equal(throttled.error.message, 'Email or password is incorrect.')
 })

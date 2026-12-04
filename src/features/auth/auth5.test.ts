@@ -51,6 +51,8 @@ test('AUTH-5 login page links to register and forgot password without bootstrap'
   assert.equal(app.includes('ForgotPasswordPage'), true)
   assert.equal(app.includes('ResetPasswordPage'), true)
   assert.equal(app.includes('path="/register"'), true)
+  assert.equal(app.includes('change-password'), false)
+  assert.equal(app.includes('mustChange'), false)
   assert.equal(gate.includes('isPublicAuthPath'), true)
   assert.equal(login.includes('bootstrapFirstOwner'), false)
   assert.equal(app.includes('bootstrapFirstOwner'), false)

@@ -302,7 +302,7 @@ Sheet `AuthResetTokens`: hashed email, hashed `email\|code`, expiry (30 minutes)
 
 - Apps Script has no Web Crypto CSPRNG; generated secrets use the AUTH-1 pepper-keyed KDF.
 - `MailApp` sends as the deploying Google account. The password or reset code appears in that account's Gmail Sent folder. Use a dedicated deployer account, not a personal Owner mailbox.
-- After a successful credential rotate, if the new-password email fails, the old secret is already invalid. The staff member must request Forgot Password again.
+- If the new-password email fails after rotate, AUTH-5 restores the previous password verifier. The reset code is already consumed, so the staff member must request Forgot Password again, but the previous password still works. If restore itself fails, the account stays active with an undelivered secret and they must Forgot Password again.
 - Timing of mail send vs skip can weakly hint whether an email is active. Response bodies stay generic.
 
 ## Residual Apps Script limits

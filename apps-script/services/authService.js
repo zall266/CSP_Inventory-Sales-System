@@ -356,6 +356,10 @@ function createAuthService(deps) {
           body: authResetCodeEmailBody(user.name, issued.code, brandName(snapshot))
         });
       } catch (error) {
+        if (issued && issued.code) {
+          try { authStore.consumeResetToken(email, issued.code); } catch (ignored) {}
+          issued.code = '';
+        }
         return forgotAccepted(requestId);
       }
       issued.code = '';
@@ -403,9 +407,20 @@ function createAuthService(deps) {
           body: authPasswordEmailBody(user.name, issued.plaintext, brandName(snapshot))
         });
       } catch (error) {
+        if (issued && issued.previous && typeof authStore.restoreCredentialVerifier === 'function') {
+          try {
+            authStore.restoreCredentialVerifier({
+              userId: user.id,
+              previous: issued.previous,
+              requestId: requestId
+            });
+          } catch (ignored) {}
+        }
+        if (issued) issued.plaintext = '';
         throw appError('INTERNAL_ERROR', 'The request could not be completed.');
       }
       issued.plaintext = '';
+      if (issued) issued.previous = null;
       recordEvent(spreadsheet, 'password_reset', user.id, user.id, requestId);
       return okEnvelope({ reset: true }, { requestId: requestId });
     });

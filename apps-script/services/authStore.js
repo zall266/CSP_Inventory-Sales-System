@@ -158,6 +158,13 @@ function createAuthStore(dependencies) {
       var records = repo.readCredentials(spreadsheet);
       var current = findCredential(records, userId);
       if (!current) throw appError('NOT_FOUND', 'Credential was not found.');
+      var previous = {
+        algorithm: current.algorithm,
+        secretHash: current.secretHash,
+        rotatedAt: current.rotatedAt,
+        updatedAt: current.updatedAt,
+        createdBy: current.createdBy
+      };
       var secret = authGenerateSecret(keyedOptions(spreadsheet));
       recordKdfAdvance(spreadsheet);
       var hashed = authHashSecret(secret.plaintext);
@@ -185,7 +192,44 @@ function createAuthStore(dependencies) {
         reason: 'previous_invalidated',
         requestId: String(input && input.requestId || '')
       });
-      return { plaintext: secret.plaintext, entropyBits: secret.entropyBits };
+      return { plaintext: secret.plaintext, entropyBits: secret.entropyBits, previous: previous };
+    });
+  }
+
+  function restoreCredentialVerifier(input) {
+    return guarded(function () {
+      var userId = String(input && input.userId || '').trim();
+      var previous = input && input.previous ? input.previous : null;
+      if (!userId || !previous || !previous.secretHash) {
+        throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+      }
+      var spreadsheet = open();
+      var records = repo.readCredentials(spreadsheet);
+      var current = findCredential(records, userId);
+      if (!current) throw appError('NOT_FOUND', 'Credential was not found.');
+      var now = stamp();
+      var next = records.map(function (item) {
+        if (item.id !== current.id) return item;
+        return Object.assign({}, item, {
+          algorithm: previous.algorithm,
+          secretHash: previous.secretHash,
+          updatedAt: now,
+          rotatedAt: previous.rotatedAt || '',
+          createdBy: previous.createdBy || item.createdBy
+        });
+      });
+      repo.writeCredentials(spreadsheet, next);
+      repo.appendEvent(spreadsheet, {
+        id: createId(),
+        timestamp: now,
+        actorUserId: userId,
+        targetUserId: userId,
+        eventType: 'credential_restore',
+        result: 'ok',
+        reason: 'email_failed',
+        requestId: String(input && input.requestId || '')
+      });
+      return { ok: true };
     });
   }
 
@@ -627,6 +671,7 @@ function createAuthStore(dependencies) {
     ensureSheets: ensureSheets,
     issueCredential: issueCredential,
     rotateCredential: rotateCredential,
+    restoreCredentialVerifier: restoreCredentialVerifier,
     verifyCredential: verifyCredential,
     issueSession: issueSession,
     validateSession: validateSession,
