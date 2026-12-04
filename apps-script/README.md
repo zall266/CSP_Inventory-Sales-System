@@ -85,6 +85,8 @@ After a successful Action run, set the four Script Properties if they are not se
 
 First Owner (AUTH-3): after pepper is installed and foundation is ready, set Script Properties `OWNER_BOOTSTRAP_NAME` and `OWNER_BOOTSTRAP_EMAIL`, then run `bootstrapConfiguredOwner()` from the editor. The editor Run control does not pass arguments to `bootstrapFirstOwner(name, email)`. Copy the returned secret from the execution result. If identity is already initialized with the seeded demo Owner, run `replaceDevDemoOwner()` on DEV instead of clearing Users. That recovery finds `aina@coolslurppy.my` by email and keeps the existing Owner id. If a run stores a credential but does not return a secret, do not re-run bootstrap; run `reissueOwnerCredential()` instead. If the editor result does not show that secret, run `reissueOwnerCredentialAndEmail()` on DEV to email a new password to the verified Owner mailbox. If it says identity rollback did not finish, clear the identity sheets first, then run bootstrap again. There is no public registration URL.
 
+DEV demo/UAT cleanup: after a Google Drive copy of workbook `1TPmkASdzlGssGyAisklf4QkLcxWYbHHhUSxntgLha94` is confirmed and the Owner has approved the deletion manifest, run `cleanupDevDemoData()` from the Apps Script editor. It is not a web-app action. It does not touch Google Drive, Auth sheets, Settings, or schema. Do not run it on Production. Do not deploy this function without separate Owner authorization. Browser `resetDemo()` is not a database cleanup method.
+
 The web app executes as the deploying account. DEV access is anonymous so the existing Vite adapter can call `/exec`. The script still opens the private spreadsheet and Drive root. Shared-link access to those files is not the security model.
 
 ## Tests

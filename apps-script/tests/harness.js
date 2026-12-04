@@ -76,6 +76,7 @@ const files = [
   'services/dispatchService.js',
   'services/opsService.js',
   'services/reportingService.js',
+  'services/devCleanupService.js',
   'app/router.js',
   'app/main.js',
 ]

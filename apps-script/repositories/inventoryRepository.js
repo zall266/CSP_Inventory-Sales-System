@@ -1,5 +1,6 @@
 // Module 5 ledger lines. InventoryBalances stays the balance projection
-// owned by the product repository. StockMovements is append-only.
+// owned by the product repository. Day-to-day posting still appends.
+// writeMovements exists only so DEV cleanup can rewrite the allowlisted ledger.
 
 var STOCK_MOVEMENT_HEADERS = [
   'id', 'date', 'reference', 'productId', 'warehouseId', 'type',
@@ -42,9 +43,8 @@ function createInventoryRepository(sheetRepository) {
     }).filter(function (row) { return row.id; });
   }
 
-  function appendMovement(spreadsheet, movement) {
-    var sheet = ensure(spreadsheet);
-    sheetRepository.appendObject(sheet, {
+  function mapMovement(movement) {
+    return {
       id: movement.id,
       date: movement.date,
       reference: movement.reference,
@@ -56,13 +56,27 @@ function createInventoryRepository(sheetRepository) {
       balance: movement.balance,
       user: movement.user,
       notes: movement.notes || ''
-    });
+    };
+  }
+
+  function appendMovement(spreadsheet, movement) {
+    var sheet = ensure(spreadsheet);
+    sheetRepository.appendObject(sheet, mapMovement(movement));
+  }
+
+  function writeMovements(spreadsheet, records) {
+    ensure(spreadsheet);
+    sheetRepository.replaceObjects(
+      sheetRepository.getSheet(spreadsheet, 'StockMovements'),
+      (records || []).map(mapMovement)
+    );
   }
 
   return {
     headers: STOCK_MOVEMENT_HEADERS,
     ensure: ensure,
     readMovements: readMovements,
-    appendMovement: appendMovement
+    appendMovement: appendMovement,
+    writeMovements: writeMovements
   };
 }

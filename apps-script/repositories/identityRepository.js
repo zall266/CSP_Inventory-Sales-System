@@ -275,6 +275,9 @@ function createIdentityRepository(sheetRepository, driveStorage) {
   return {
     ensure: ensure,
     load: load,
+    readUsers: readUsers,
+    readRoles: readRoles,
+    readMatrix: readMatrix,
     readSettingsRow: readSettingsRow,
     writeSettings: writeSettings,
     writeDepartments: writeDepartments,

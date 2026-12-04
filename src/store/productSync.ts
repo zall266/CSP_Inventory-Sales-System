@@ -65,27 +65,8 @@ export function startProductHydration(next: SyncOptions) {
         return
       }
       const data = loaded.data as { products?: Product[] } | null
-      if (!data?.products?.length) {
-        const seed = createSeedData()
-        const boot = await postIdentityAction('products.bootstrap', {
-          products: seed.products,
-          actorUserId: options?.actorId(),
-        })
-        if (epoch !== seen) return
-        const slice = sliceFrom((boot.ok ? boot.data : null) as { products?: Product[] } | null)
-        if (slice) {
-          options?.apply(slice)
-          return
-        }
-        const again = await hydrateRead(postIdentityAction, 'products.list', {})
-        if (epoch !== seen) return
-        const existing = sliceFrom(again.ok ? (again.data as { products?: Product[] } | null) : null)
-        if (existing) options?.apply(existing)
-        else if (!boot.ok) reportLoadError(next, boot.error?.message || 'Could not load products from the server.')
-      } else {
-        const slice = sliceFrom(data)
-        if (slice) options?.apply(slice)
-      }
+      const slice = sliceFrom(data) || { products: [] }
+      options?.apply(slice)
     } catch (error) {
       reportLoadError(next, error instanceof Error ? error.message : 'Could not load products from the server.')
     } finally {

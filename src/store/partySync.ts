@@ -54,15 +54,14 @@ export function startPartyHydration(next: SyncOptions) {
       }
       const data = loaded.data as PartySlice | null
       const needsCustomers = !data?.customers?.length
-      const needsSuppliers = !data?.suppliers?.length
-      const needsPrices = !data?.customerWholesalePrices?.length
-      if (needsCustomers || needsSuppliers || needsPrices) {
+      if (needsCustomers) {
         const seed = createSeedData()
+        const walkIn = seed.customers.filter((customer) => customer.id === 'c-walkin')
         const boot = await postIdentityAction('parties.bootstrap', {
-          customers: needsCustomers ? seed.customers : [],
-          suppliers: needsSuppliers ? seed.suppliers : [],
-          customerWholesalePrices: needsPrices ? seed.customerWholesalePrices : [],
-          agents: seed.agents,
+          customers: walkIn,
+          suppliers: [],
+          customerWholesalePrices: [],
+          agents: [],
           actorUserId: options?.actorId(),
         })
         if (epoch !== seen) return
