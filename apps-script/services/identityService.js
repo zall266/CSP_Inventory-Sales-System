@@ -1026,6 +1026,142 @@ function createIdentityService(deps) {
     });
   }
 
+  // One-time DEV recovery: replace the seeded demo Owner (aina@coolslurppy.my)
+  // with the real Owner identity. Editor only. Not an HTTP action. Keeps
+  // u-owner, roles, departments, permissions, and unrelated users. Issues a
+  // fresh AUTH-1 credential and revokes demo Owner sessions. Repeat runs
+  // refuse after the demo email is gone.
+  var DEV_DEMO_OWNER_EMAIL = 'aina@coolslurppy.my';
+  var DEV_REAL_OWNER_NAME = 'Faizal Razak';
+  var DEV_REAL_OWNER_EMAIL = 'muhammadfaizal.razak@gmail.com';
+
+  function requireDevEnvironment() {
+    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) {
+      throw appError('INTERNAL_ERROR', 'Script Properties are not available.');
+    }
+    var environment = PropertiesService.getScriptProperties().getProperty('ENVIRONMENT');
+    if (String(environment || '') !== 'DEV') {
+      throw appError('FORBIDDEN', 'Demo Owner replacement is allowed on DEV only.');
+    }
+  }
+
+  function restoreOwnerRows(spreadsheet, users, audits) {
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, audits);
+  }
+
+  function replaceDevDemoOwner() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    requireDevEnvironment();
+    authReadPepper();
+    var demoEmail = ownerEmail(DEV_DEMO_OWNER_EMAIL);
+    var targetName = ownerName(DEV_REAL_OWNER_NAME);
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var owner = null;
+      var i;
+      for (i = 0; i < snapshot.users.length; i += 1) {
+        if (snapshot.users[i].id === 'u-owner') {
+          owner = snapshot.users[i];
+          break;
+        }
+      }
+      if (!owner || owner.status !== 'active' || !isOwnerUser(snapshot, owner)) {
+        throw appError('CONFLICT', 'The Owner account is not available.');
+      }
+      var currentEmail = text(owner.email).trim().toLowerCase();
+      if (currentEmail === targetEmail) {
+        throw appError('CONFLICT', 'The demo Owner has already been replaced.');
+      }
+      if (currentEmail !== demoEmail) {
+        throw appError('CONFLICT', 'The active Owner is not the DEV demo account.');
+      }
+      for (i = 0; i < snapshot.users.length; i += 1) {
+        if (snapshot.users[i].id !== owner.id && text(snapshot.users[i].email).trim().toLowerCase() === targetEmail) {
+          throw appError('CONFLICT', 'The target Owner email already exists.');
+        }
+      }
+      var previousUsers = snapshot.users.slice();
+      var previousAudits = snapshot.userAuditLogs.slice();
+      var stamp = nowIso();
+      var nextOwner = {
+        id: owner.id,
+        name: targetName,
+        email: targetEmail,
+        roleId: owner.roleId,
+        role: owner.role,
+        departmentId: owner.departmentId,
+        status: owner.status,
+        lastLogin: owner.lastLogin,
+        createdAt: owner.createdAt,
+        updatedAt: stamp
+      };
+      var users = snapshot.users.map(function (item) {
+        return item.id === owner.id ? nextOwner : item;
+      });
+      var logs = [
+        userLog(nextOwner, 'user_updated', owner.id, targetName, 'name', owner.name, targetName),
+        userLog(nextOwner, 'user_updated', owner.id, targetName, 'email', owner.email, targetEmail)
+      ];
+      var issued;
+      try {
+        repository.writeUsers(spreadsheet, users);
+        repository.writeAudits(spreadsheet, logs.concat(snapshot.userAuditLogs));
+        issued = authStore.issueCredential({
+          userId: owner.id,
+          username: targetEmail,
+          createdBy: owner.id,
+          requestId: 'identity.replaceDevDemoOwner'
+        });
+        systemAudit(spreadsheet, {
+          userId: owner.id,
+          action: 'identity.replaceDevDemoOwner',
+          entityType: 'user',
+          entityId: owner.id,
+          reference: targetEmail,
+          before: owner.email,
+          after: targetEmail,
+          requestId: 'identity.replaceDevDemoOwner'
+        });
+      } catch (error) {
+        var active = activeCredentialFor(owner.id);
+        if (active && active.username === targetEmail) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'Demo Owner replacement stored a credential but did not finish. Do not re-run replaceDevDemoOwner. Re-issue the Owner credential from the editor.'
+          );
+        }
+        try {
+          restoreOwnerRows(spreadsheet, previousUsers, previousAudits);
+        } catch (rollbackError) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'Demo Owner replacement failed and identity rollback did not finish. Do not re-run replaceDevDemoOwner. Restore the Users row for u-owner, then retry.'
+          );
+        }
+        throw error;
+      }
+      return {
+        ok: true,
+        user: {
+          id: nextOwner.id,
+          name: nextOwner.name,
+          email: nextOwner.email,
+          roleId: nextOwner.roleId,
+          status: nextOwner.status
+        },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
   // AUTH-3 recovery: Owner identity and credential already exist, but the
   // bootstrap secret was not returned. Editor only. Replaces the u-owner
   // credential through AUTH-1 issueCredential. Does not reset KDF counters.
@@ -1078,6 +1214,7 @@ function createIdentityService(deps) {
     canHandle: canHandle,
     dispatch: dispatch,
     bootstrapFirstOwner: bootstrapFirstOwner,
+    replaceDevDemoOwner: replaceDevDemoOwner,
     reissueOwnerCredential: reissueOwnerCredential
   };
 }
