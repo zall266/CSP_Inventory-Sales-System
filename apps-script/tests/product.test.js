@@ -386,6 +386,64 @@ test('a product write that cannot get the lock does not add a row', () => {
   assert.equal(backend.spreadsheet.store.Products.filter((row) => row[0] === 'prd-lock').length, 1)
 })
 
+test('products.list keeps salesComponents on each product and skips sku/barcode format writes', () => {
+  const backend = ready()
+  const created = call(backend, 'products.create', productInput({
+    sku: '00123',
+    barcode: '00099',
+    salesComponents: [],
+  }))
+  assert.equal(created.ok, true, created.error && created.error.message)
+  const cup = call(backend, 'products.create', productInput({
+    id: 'prd-cup', name: 'UAT Cup', sku: 'CUP-1', barcode: '00011', unit: 'PCS', purchaseUnit: 'PCS',
+    purchaseCost: 1, sellingPrice: 2,
+  }))
+  assert.equal(cup.ok, true, cup.error && cup.error.message)
+  const linked = call(backend, 'products.update', {
+    actorUserId: 'u-mei',
+    id: 'prd-sugar',
+    salesComponents: [{ productId: 'prd-cup', qty: 2 }],
+  })
+  assert.equal(linked.ok, true, linked.error && linked.error.message)
+  const writeFormats = (backend.spreadsheet.numberFormats || []).filter((item) => (
+    item.sheet === 'Products' && (item.column === 3 || item.column === 4) && item.format === '@'
+  ))
+  assert.equal(writeFormats.length > 0, true)
+
+  const names = []
+  const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+  backend.spreadsheet.getSheetByName = (name) => {
+    names.push(name)
+    return original(name)
+  }
+  const before = writeFormats.length
+  const listed = call(backend, 'products.list', {})
+  backend.spreadsheet.getSheetByName = original
+  assert.equal(listed.ok, true, listed.error && listed.error.message)
+  const sugar = byId(listed.data, 'prd-sugar')
+  assert.equal(sugar.sku, '00123')
+  assert.equal(sugar.barcode, '00099')
+  assert.equal(sugar.salesComponents.length, 1)
+  assert.equal(sugar.salesComponents[0].productId, 'prd-cup')
+  assert.equal(sugar.salesComponents[0].qty, 2)
+  assert.equal(names.includes('SalesComponents'), true)
+  assert.equal(names.includes('Products'), true)
+  assert.equal(names.includes('InventoryBalances'), true)
+  const after = (backend.spreadsheet.numberFormats || []).filter((item) => (
+    item.sheet === 'Products' && (item.column === 3 || item.column === 4) && item.format === '@'
+  ))
+  assert.equal(after.length, before)
+
+  const one = call(backend, 'products.get', { id: 'prd-sugar' })
+  assert.equal(one.data.product.sku, '00123')
+  assert.equal(one.data.product.barcode, '00099')
+  assert.equal(one.data.product.salesComponents[0].productId, 'prd-cup')
+  const afterGet = (backend.spreadsheet.numberFormats || []).filter((item) => (
+    item.sheet === 'Products' && (item.column === 3 || item.column === 4) && item.format === '@'
+  ))
+  assert.equal(afterGet.length, before)
+})
+
 test('frontend product calls stay on the existing db methods', () => {
   const source = fs.readFileSync(path.join(root, 'src/store/db.ts'), 'utf8')
   assert.equal(source.includes("queueProductWrite('products.create'"), true)

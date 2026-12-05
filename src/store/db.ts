@@ -10437,6 +10437,8 @@ function scheduleBackgroundModuleHydrations(gen: number) {
 }
 
 function startBackgroundModuleHydrations(gen: number) {
+// Products can start after masters (productSync skips a second masters.get
+// when mastersHydrated). It does not wait on parties hydration.
 startMasterHydration({
   apply(slice) {
     applyHydratedSlice(gen, { warehouses: slice.warehouses, categories: slice.categories })
@@ -10451,35 +10453,6 @@ startMasterHydration({
   onSaved(action, payload) {
     if (action === 'categories.create') toast('Category added', String(payload.name ?? ''))
     if (action === 'categories.rename') toast('Category renamed')
-  },
-})
-
-startPartyHydration({
-  apply(slice) {
-    applyHydratedSlice(gen, slice)
-  },
-  actorId: () => currentUser(state).id,
-  onError(message) {
-    toast('Could not save to the server', message, 'danger')
-  },
-  onLoadError(message) {
-    toast('Could not load from the server', message, 'danger')
-  },
-  onSaved(action, payload) {
-    if (action === 'customers.create') toast('Customer added', String(payload.name ?? ''))
-    if (action === 'suppliers.create') toast('Supplier added', String(payload.name ?? ''))
-    if (action === 'agents.create') toast('Agent added', String(payload.name ?? ''))
-    if (action === 'agents.update') toast('Agent updated', String(payload.name ?? ''))
-    if (action === 'agents.setStatus') {
-      toast(payload.status === 'inactive' ? 'Agent deactivated' : 'Agent activated', String(payload.name ?? ''))
-    }
-    if (action === 'customers.saveWholesalePrice') {
-      const label = `${payload.customerName ?? 'Customer'} · ${payload.productName ?? 'Product'}`
-      toast(payload.active === false ? 'Custom price removed' : 'Custom price saved', label)
-    }
-    if (action === 'customers.deactivateWholesalePrice') {
-      toast('Custom price removed', `${payload.customerName ?? 'Customer'} · ${payload.productName ?? 'Product'}`)
-    }
   },
 })
 
@@ -10551,6 +10524,35 @@ startInventoryHydration({
   },
   onSettled() {
     inventoryPostInFlight = false
+  },
+})
+
+startPartyHydration({
+  apply(slice) {
+    applyHydratedSlice(gen, slice)
+  },
+  actorId: () => currentUser(state).id,
+  onError(message) {
+    toast('Could not save to the server', message, 'danger')
+  },
+  onLoadError(message) {
+    toast('Could not load from the server', message, 'danger')
+  },
+  onSaved(action, payload) {
+    if (action === 'customers.create') toast('Customer added', String(payload.name ?? ''))
+    if (action === 'suppliers.create') toast('Supplier added', String(payload.name ?? ''))
+    if (action === 'agents.create') toast('Agent added', String(payload.name ?? ''))
+    if (action === 'agents.update') toast('Agent updated', String(payload.name ?? ''))
+    if (action === 'agents.setStatus') {
+      toast(payload.status === 'inactive' ? 'Agent deactivated' : 'Agent activated', String(payload.name ?? ''))
+    }
+    if (action === 'customers.saveWholesalePrice') {
+      const label = `${payload.customerName ?? 'Customer'} · ${payload.productName ?? 'Product'}`
+      toast(payload.active === false ? 'Custom price removed' : 'Custom price saved', label)
+    }
+    if (action === 'customers.deactivateWholesalePrice') {
+      toast('Custom price removed', `${payload.customerName ?? 'Customer'} · ${payload.productName ?? 'Product'}`)
+    }
   },
 })
 

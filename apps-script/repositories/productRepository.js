@@ -40,13 +40,18 @@ function createProductRepository(sheetRepository) {
     throw appError('CONFLICT', 'Foundation sheet headers do not match.');
   }
 
-  function ensure(spreadsheet) {
+  function ensureSheets(spreadsheet) {
     var products = ensureProductSheet(spreadsheet);
     var components = sheetRepository.ensureSheet(spreadsheet, 'SalesComponents', SALES_COMPONENT_HEADERS);
     var balances = sheetRepository.ensureSheet(spreadsheet, 'InventoryBalances', INVENTORY_BALANCE_HEADERS);
-    forceText(products, PRODUCT_HEADERS.indexOf('sku') + 1);
-    forceText(products, PRODUCT_HEADERS.indexOf('barcode') + 1);
     return { products: products, components: components, balances: balances };
+  }
+
+  function ensure(spreadsheet) {
+    var sheets = ensureSheets(spreadsheet);
+    forceText(sheets.products, PRODUCT_HEADERS.indexOf('sku') + 1);
+    forceText(sheets.products, PRODUCT_HEADERS.indexOf('barcode') + 1);
+    return sheets;
   }
 
   function forceText(sheet, column) {
@@ -190,6 +195,7 @@ function createProductRepository(sheetRepository) {
 
   return {
     ensure: ensure,
+    ensureSheets: ensureSheets,
     readProducts: readProducts,
     readComponents: readComponents,
     readBalances: readBalances,

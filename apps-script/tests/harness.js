@@ -213,6 +213,7 @@ export function authDevProperties() {
 
 export function createFakeSpreadsheet(seed = {}, hooks = {}) {
   const store = { Sheet1: [['']], ...seed }
+  const numberFormats = []
   function makeSheet(name) {
     return {
       getName() {
@@ -256,6 +257,19 @@ export function createFakeSpreadsheet(seed = {}, hooks = {}) {
               for (let c = 0; c < numColumns; c += 1) source[column - 1 + c] = ''
             }
           },
+          setNumberFormat(format) {
+            numberFormats.push({
+              sheet: name,
+              row,
+              column,
+              numRows,
+              numColumns,
+              format,
+            })
+            if (typeof hooks.setNumberFormat === 'function') {
+              hooks.setNumberFormat(name, row, column, numRows, numColumns, format)
+            }
+          },
         }
       },
       appendRow(row) {
@@ -266,6 +280,7 @@ export function createFakeSpreadsheet(seed = {}, hooks = {}) {
   }
   return {
     store,
+    numberFormats,
     getName() {
       return 'CSP Inventory & Sales System - Database'
     },
