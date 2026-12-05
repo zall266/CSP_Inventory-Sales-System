@@ -615,6 +615,138 @@ test('active users may perform existing session-only product, category, and part
   }, { asUser: 'u-cashier' }).error.code, 'FORBIDDEN')
 })
 
+test('principalSnapshotScope keeps session-only actions off the full identity load', () => {
+  const context = loadBackend()
+  for (const action of context.listAuthorizedActions()) {
+    const spec = context.getActionAuthorization(action)
+    const scope = context.principalSnapshotScope(spec)
+    if (spec.access === 'permission' || spec.access === 'owner') {
+      assert.equal(scope, 'authorization', action)
+    } else {
+      assert.equal(scope, 'users', action)
+    }
+  }
+  const user = { id: 'u-staff', status: 'active', roleId: 'role-staff', role: 'staff' }
+  const usersOnly = { users: [user], roles: [], settings: null }
+  const sessionSpec = context.getActionAuthorization('products.list')
+  assert.equal(context.principalMay(usersOnly, user, sessionSpec), true)
+  const inventorySpec = context.getActionAuthorization('inventory.get')
+  assert.equal(context.principalMay(usersOnly, user, inventorySpec), false)
+  const ownerSpec = context.getActionAuthorization('identity.bootstrap')
+  assert.equal(context.principalMay(usersOnly, user, ownerSpec), false)
+  const inactive = { ...user, status: 'inactive' }
+  assert.equal(context.principalMay(usersOnly, inactive, sessionSpec), false)
+})
+
+test('session-only product and master reads skip Settings, audits, and Drive', () => {
+  const backend = ready()
+  const png = 'data:image/png;base64,iVBORw0KgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const uploaded = call(backend, 'settings.update', { patch: { logoUrl: png } }, { asUser: 'u-owner' })
+  assert.equal(uploaded.ok, true, uploaded.error && uploaded.error.message)
+  assert.equal(Boolean(uploaded.data.settings.logoUrl), true)
+
+  const fileIds = []
+  const originalFile = backend.drive.getFileById.bind(backend.drive)
+  backend.drive.getFileById = (id) => {
+    fileIds.push(id)
+    return originalFile(id)
+  }
+  function withSheets(run) {
+    const names = []
+    const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+    backend.spreadsheet.getSheetByName = (name) => {
+      names.push(name)
+      return original(name)
+    }
+    try {
+      return { names, result: run() }
+    } finally {
+      backend.spreadsheet.getSheetByName = original
+    }
+  }
+
+  fileIds.length = 0
+  const listed = withSheets(() => call(backend, 'products.list', { actorUserId: 'u-staff' }, { asUser: 'u-owner' }))
+  assert.equal(listed.result.ok, true, listed.result.error && listed.result.error.message)
+  assert.equal(listed.names.includes('Users'), true)
+  assert.equal(listed.names.includes('AuthSessions'), true)
+  assert.equal(listed.names.includes('Settings'), false)
+  assert.equal(listed.names.includes('Departments'), false)
+  assert.equal(listed.names.includes('UserAuditLogs'), false)
+  assert.equal(listed.names.includes('RolePermissions'), false)
+  assert.deepEqual(fileIds, [])
+
+  const masters = withSheets(() => call(backend, 'masters.get', {}, { asUser: 'u-staff' }))
+  assert.equal(masters.result.ok, true, masters.result.error && masters.result.error.message)
+  assert.equal(masters.names.includes('Settings'), false)
+  assert.equal(masters.names.includes('UserAuditLogs'), false)
+  assert.equal(masters.names.includes('RolePermissions'), false)
+
+  fileIds.length = 0
+  const identity = withSheets(() => call(backend, 'identity.get', {}, { asUser: 'u-owner' }))
+  assert.equal(identity.result.ok, true, identity.result.error && identity.result.error.message)
+  assert.equal(identity.names.includes('Settings'), true)
+  assert.equal(identity.result.data.settings.businessName, 'Cool Slurppy')
+  assert.equal(identity.result.data.identityScope, undefined)
+  assert.equal(fileIds.length >= 1, true, 'identity.get still reads the company logo for the response')
+})
+
+test('permission and owner actions still use live roles and the permission matrix', () => {
+  const backend = ready()
+  function withSheets(run) {
+    const names = []
+    const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+    backend.spreadsheet.getSheetByName = (name) => {
+      names.push(name)
+      return original(name)
+    }
+    try {
+      return { names, result: run() }
+    } finally {
+      backend.spreadsheet.getSheetByName = original
+    }
+  }
+
+  const inventory = withSheets(() => call(backend, 'inventory.get', {}, { asUser: 'u-staff' }))
+  assert.equal(inventory.result.ok, true, inventory.result.error && inventory.result.error.message)
+  assert.equal(inventory.names.includes('Users'), true)
+  assert.equal(inventory.names.includes('Roles'), true)
+  assert.equal(inventory.names.includes('RolePermissions'), true)
+  assert.equal(inventory.names.includes('Settings'), false)
+  assert.equal(inventory.names.includes('Departments'), false)
+  assert.equal(inventory.names.includes('UserAuditLogs'), false)
+
+  assert.equal(call(backend, 'inventory.get', {}, { asUser: 'u-cashier' }).error.code, 'FORBIDDEN')
+  assert.equal(call(backend, 'identity.bootstrap', identityPayload(), { asUser: 'u-staff' }).error.code, 'FORBIDDEN')
+  assert.equal(call(backend, 'users.list', {}, { asUser: 'u-staff' }).error.code, 'FORBIDDEN')
+
+  grantOnly(backend, 'role-staff', ['dashboard.view'])
+  const afterRevoke = call(backend, 'inventory.get', {}, { asUser: 'u-staff' })
+  assert.equal(afterRevoke.error.code, 'FORBIDDEN')
+  const dashboard = call(backend, 'dashboard.get', {}, { asUser: 'u-staff' })
+  assert.equal(dashboard.ok, true, dashboard.error && dashboard.error.message)
+})
+
+test('session-only actions still reject invalid, revoked, and inactive sessions', () => {
+  const backend = ready()
+  const live = backend.sessionFor('u-staff')
+  const ok = call(backend, 'products.list', { actorUserId: 'u-owner', role: 'owner', isOwner: true }, { sessionToken: live })
+  assert.equal(ok.ok, true, ok.error && ok.error.message)
+
+  const bogus = call(backend, 'products.list', {}, { sessionToken: 'ab'.repeat(32) })
+  assert.equal(bogus.error.code, 'UNAUTHORIZED')
+  const missing = call(backend, 'products.list', {}, { anonymous: true })
+  assert.equal(missing.error.code, 'UNAUTHORIZED')
+
+  backend.authStore.revokeUserSessions('u-staff', 'owner_revoked')
+  const revoked = call(backend, 'products.list', {}, { sessionToken: live })
+  assert.equal(revoked.error.code, 'UNAUTHORIZED')
+
+  const inactiveToken = backend.authStore.issueSession({ userId: 'u-inactive' }).token
+  const inactive = call(backend, 'products.list', {}, { sessionToken: inactiveToken })
+  assert.equal(inactive.error.code, 'UNAUTHORIZED')
+})
+
 test('login holds one script lock across throttle check and failure recording', () => {
   const lockEvents = []
   const backend = ready({ lockEvents })

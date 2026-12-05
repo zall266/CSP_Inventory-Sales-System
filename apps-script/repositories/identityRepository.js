@@ -216,6 +216,7 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     sheetRepository.ensureSheet(spreadsheet, 'Users', USER_HEADERS);
     var users = readUsers(spreadsheet);
     return {
+      identityScope: 'users',
       empty: users.length === 0,
       users: users,
       roles: [],
@@ -225,10 +226,29 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     };
   }
 
+  // Roles + RolePermissions for router hasPermission / isOwnerUser.
+  // Does not read Settings, Departments, UserAuditLogs, or Drive.
+  function loadAuthorization(spreadsheet) {
+    sheetRepository.ensureSheet(spreadsheet, 'Users', USER_HEADERS);
+    sheetRepository.ensureSheet(spreadsheet, 'Roles', ROLE_HEADERS);
+    sheetRepository.ensureSheet(spreadsheet, 'RolePermissions', ROLE_PERMISSION_HEADERS);
+    var users = readUsers(spreadsheet);
+    return {
+      identityScope: 'authorization',
+      empty: users.length === 0,
+      users: users,
+      roles: readRoles(spreadsheet),
+      departments: [],
+      settings: { roleMatrix: readMatrix(spreadsheet) },
+      userAuditLogs: []
+    };
+  }
+
   function load(spreadsheet) {
     ensure(spreadsheet);
     var users = readUsers(spreadsheet);
     return {
+      identityScope: 'identity',
       empty: users.length === 0,
       users: users,
       roles: readRoles(spreadsheet),
@@ -289,6 +309,7 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     ensure: ensure,
     load: load,
     loadUsers: loadUsers,
+    loadAuthorization: loadAuthorization,
     readSettingsRow: readSettingsRow,
     writeSettings: writeSettings,
     writeDepartments: writeDepartments,
