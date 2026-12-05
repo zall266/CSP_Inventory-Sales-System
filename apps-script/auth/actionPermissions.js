@@ -70,7 +70,7 @@ var ACTION_AUTHORIZATION = {
   'products.bootstrap': authOwnerOnly(),
   'products.create': authSessionOnly(),
   'products.update': authSessionOnly(),
-  'products.setStatus': authSessionOnly(),
+  'products.setStatus': authPermission('products.deactivate'),
   'products.saveAgentPrices': authPermission('agent.manage'),
   'products.getImage': authPermission(PRODUCT_IMAGE_GET),
   'products.uploadImage': authPermission('products.edit'),

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Drawer, StatusBadge, Tabs, Button, Badge, Field, Input } from '@/components/ui'
 import { movementLabel, paymentLabel } from '@/components/ProductMark'
@@ -19,7 +19,7 @@ export function GlobalDrawers() {
   const api = useApi()
   if (!drawer) return null
   const close = () => api.closeDrawer()
-  if (drawer.type === 'product') return <ProductDrawer id={drawer.id} onClose={close} />
+  if (drawer.type === 'product') return <ProductDrawer id={drawer.id} mode={drawer.mode} onClose={close} />
   if (drawer.type === 'sale') return <SaleDrawer id={drawer.id} onClose={close} />
   if (drawer.type === 'purchase') return <PurchaseDrawer id={drawer.id} onClose={close} />
   if (drawer.type === 'receiving') return <ReceivingDrawer id={drawer.id} onClose={close} />
@@ -31,12 +31,16 @@ export function GlobalDrawers() {
   return null
 }
 
-function ProductDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+function ProductDrawer({ id, mode, onClose }: { id: string; mode?: 'view' | 'edit'; onClose: () => void }) {
   const { state, categoryName, warehouseName, product } = useLookups()
   const api = useApi()
   const item = product(id)
   const [tab, setTab] = useState('overview')
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(mode === 'edit')
+  useEffect(() => {
+    setEditing(mode === 'edit')
+    setTab('overview')
+  }, [id, mode])
   if (!item) return null
   const rows = state.inventory.filter((row) => row.productId === id && isCompanyWarehouseId(state.warehouses, row.warehouseId))
   const qty = rows.reduce((sum, row) => sum + row.qty, 0)

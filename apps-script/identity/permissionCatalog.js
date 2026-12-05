@@ -42,6 +42,7 @@ var PERMISSION_KEYS = [
   'inventory.count',
   'inventory.usage',
   'products.edit',
+  'products.deactivate',
   'warehouse_map.view',
   'warehouse_map.putaway',
   'warehouse_map.move',
@@ -141,7 +142,7 @@ function defaultPermissionsForLegacy(role) {
   if (role === 'manager') {
     return withPermissionKeys([].concat(
       ['dashboard.view'], SALES_CORE, ['sales.void'], DOCUMENT_KEYS, PURCHASES_ALL, RECEIVING_ALL, INVENTORY_ALL,
-      AGENT_STOCK_OPS, WAREHOUSE_MAP_ALL, MFG_RUN, ['products.edit'], ['reports.view'], FINANCE_VIEW, ['settings.view'], TASK_OPERATIONS
+      AGENT_STOCK_OPS, WAREHOUSE_MAP_ALL, MFG_RUN, ['products.edit', 'products.deactivate'], ['reports.view'], FINANCE_VIEW, ['settings.view'], TASK_OPERATIONS
     ));
   }
   if (role === 'staff') {
@@ -158,7 +159,7 @@ function defaultPermissionsForLegacy(role) {
     ));
   }
   return withPermissionKeys([].concat(
-    ['dashboard.view'], PURCHASES_ALL, RECEIVING_STAFF, INVENTORY_ALL, ['products.edit'], AGENT_STOCK_OPS, WAREHOUSE_MAP_ALL, MFG_RUN,
+    ['dashboard.view'], PURCHASES_ALL, RECEIVING_STAFF, INVENTORY_ALL, ['products.edit', 'products.deactivate'], AGENT_STOCK_OPS, WAREHOUSE_MAP_ALL, MFG_RUN,
     ['sales.delivery.view', 'sales.delivery.create', 'sales.delivery.edit', 'sales.delivery.issue', 'sales.delivery.print'],
     TASK_STAFF
   ));
@@ -190,13 +191,19 @@ function isOwnerUser(snapshot, user) {
   return isOwnerRole(roleById(snapshot, user.roleId)) || user.role === 'owner';
 }
 
+var PRODUCT_PERMISSION_KEYS = ['products.edit', 'products.deactivate'];
+
 function hasPermission(snapshot, key, user) {
   if (!user || user.status !== 'active') return false;
   if (isOwnerUser(snapshot, user)) return true;
   var role = roleById(snapshot, user.roleId);
   if (!role) return false;
   var matrix = snapshot.settings && snapshot.settings.roleMatrix ? snapshot.settings.roleMatrix : {};
-  return Boolean(matrix[role.id] && matrix[role.id][key]);
+  var granted = matrix[role.id] ? matrix[role.id][key] : undefined;
+  if (granted === true) return true;
+  if (granted === false) return false;
+  if (PRODUCT_PERMISSION_KEYS.indexOf(key) === -1) return false;
+  return Boolean(defaultPermissionsForLegacy(role.legacyRole)[key]);
 }
 
 function canCreateUser(snapshot, actor) { return hasPermission(snapshot, 'users.create', actor); }
