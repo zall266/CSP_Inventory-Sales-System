@@ -286,8 +286,11 @@ function createProductService(deps) {
     return order.map(function (id) { return { productId: id, qty: merged[id] }; });
   }
 
-  function assemble(spreadsheet) {
-    repository.ensure(spreadsheet);
+  function assemble(spreadsheet, options) {
+    // products.list/get still attach salesComponents on each product. Skip
+    // sku/barcode setNumberFormat on reads; writes keep forceText via ensure().
+    if (options && options.skipTextFormat) repository.ensureSheets(spreadsheet);
+    else repository.ensure(spreadsheet);
     var products = repository.readProducts(spreadsheet);
     var components = repository.readComponents(spreadsheet);
     var balances = repository.readBalances(spreadsheet);
@@ -856,7 +859,7 @@ function createProductService(deps) {
       PRODUCT_IMAGE_GET_KEYS,
       'You cannot view this product image.'
     );
-    var current = assemble(spreadsheet);
+    var current = assemble(spreadsheet, { skipTextFormat: true });
     var product = findProduct(current.products, text(payload.productId || payload.id).trim());
     if (!product) throw appError('NOT_FOUND', 'Product was not found.');
     return {
@@ -996,9 +999,9 @@ function createProductService(deps) {
       return okEnvelope(readStoredProductImage(ref));
     }
     return locked(function (spreadsheet) {
-      if (action === 'products.list') return okEnvelope(snapshot(assemble(spreadsheet)));
+      if (action === 'products.list') return okEnvelope(snapshot(assemble(spreadsheet, { skipTextFormat: true })));
       if (action === 'products.get') {
-        var state = assemble(spreadsheet);
+        var state = assemble(spreadsheet, { skipTextFormat: true });
         var product = findProduct(state.products, text(payload.id).trim());
         if (!product) throw appError('NOT_FOUND', 'Product was not found.');
         return okEnvelope({

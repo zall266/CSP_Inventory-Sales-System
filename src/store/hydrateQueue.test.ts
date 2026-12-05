@@ -85,6 +85,46 @@ test('withConflictRetry stops after retries and does not look like a bootstrapab
   assert.equal(canBootstrapFromRead(result), false)
 })
 
+test('background hydration starts products after masters and before parties', () => {
+  const db = fs.readFileSync(path.join(root, 'src/store/db.ts'), 'utf8')
+  const start = db.indexOf('function startBackgroundModuleHydrations')
+  const end = db.indexOf('setAuthenticatedUserListener', start)
+  assert.equal(start > 0, true)
+  assert.equal(end > start, true)
+  const fn = db.slice(start, end)
+  const calls = [...fn.matchAll(/start([A-Za-z]+)Hydration\(/g)].map((match) => match[1])
+  assert.deepEqual(calls.slice(0, 4), ['Master', 'Product', 'Inventory', 'Party'])
+  assert.deepEqual(calls, [
+    'Master',
+    'Product',
+    'Inventory',
+    'Party',
+    'Receiving',
+    'Warehouse',
+    'OpeningBalance',
+    'Halal',
+    'Task',
+    'Expense',
+    'Dispatch',
+    'SalesImport',
+    'SalesReturn',
+    'Sales',
+    'Purchase',
+    'Manufacturing',
+    'Bom',
+  ])
+  const productSync = fs.readFileSync(path.join(root, 'src/store/productSync.ts'), 'utf8')
+  assert.equal(productSync.includes('if (mastersHydrated()) return'), true)
+  assert.equal(productSync.includes("hydrateRead(postIdentityAction, 'products.list'"), true)
+  assert.equal(productSync.includes('parties.get'), false)
+  assert.equal(calls.filter((name) => name === 'Product').length, 1)
+  assert.equal(fn.includes('startPartyHydration'), true)
+  const productAt = calls.indexOf('Product')
+  const partyAt = calls.indexOf('Party')
+  assert.equal(productAt > calls.indexOf('Master'), true)
+  assert.equal(productAt < partyAt, true)
+})
+
 test('bootstrap paths require a successful get before writing seed data', () => {
   const files = [
     'src/store/productSync.ts',
