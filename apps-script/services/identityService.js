@@ -1,6 +1,13 @@
-// Module 1 identity writes. actorUserId is the existing prototype switcher
-// (ui.currentUserId). It is not a session provider and it is not Phase 2 auth.
-// authenticate() is unchanged. Business rules still run here.
+// Module 1 identity writes. AUTH-2 requires a session on every identity
+// action except the public allowlist (auth.login, auth.register,
+// auth.forgotPassword, auth.resetPassword, system.health, system.ping).
+// Every identity snapshot response is filtered: users.view, roles.view, and
+// settings.view each unlock only their slice. Bank details stay behind
+// settings.view. Mutation responses use the same filter as identity.get.
+// The router overwrites payload.actorUserId from the session and checks
+// ACTION_AUTHORIZATION before this service runs.
+// AUTH-3 first Owner creation is bootstrapFirstOwner(), an editor-only method.
+// It is not an HTTP action and is not in IDENTITY_ACTIONS.
 
 var IDENTITY_ACTIONS = {
   'identity.get': true,
@@ -10,6 +17,8 @@ var IDENTITY_ACTIONS = {
   'users.list': true,
   'users.create': true,
   'users.update': true,
+  'users.approve': true,
+  'users.reject': true,
   'roles.create': true,
   'roles.update': true,
   'roles.setStatus': true,
@@ -27,7 +36,12 @@ var SETTINGS_BOOLEAN_FIELDS = ['allowNegativeStock', 'batchTracking', 'expiryTra
 function createIdentityService(deps) {
   var sheets = deps.sheetRepository;
   var repository = createIdentityRepository(sheets, deps.driveStorage);
+  if (deps && typeof deps.wrapIdentityRepository === 'function') {
+    repository = deps.wrapIdentityRepository(repository);
+  }
   var audit = deps.audit || createAuditService(sheets);
+  var authStore = deps.authStore;
+  var mail = createAuthMail({ sendMail: deps && deps.sendMail });
 
   function canHandle(action) {
     return Boolean(IDENTITY_ACTIONS[action]);
@@ -367,7 +381,15 @@ function createIdentityService(deps) {
     var nextDepartmentId = patch.departmentId !== undefined ? text(patch.departmentId) : target.departmentId;
     var nextStatus = patch.status !== undefined ? text(patch.status) : target.status;
     if (!nextName || !nextEmail) throw appError('VALIDATION_ERROR', 'Name and email are required');
-    if (nextStatus !== 'active' && nextStatus !== 'inactive') throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    if (target.status === 'pending' || target.status === 'rejected') {
+      throw appError('VALIDATION_ERROR', 'Pending registrations must be approved or rejected.');
+    }
+    if (nextStatus !== 'active' && nextStatus !== 'inactive' && nextStatus !== 'suspended') {
+      throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    }
+    if (nextStatus === 'pending' || nextStatus === 'rejected') {
+      throw appError('VALIDATION_ERROR', 'Settings value is not valid.');
+    }
     if (snapshot.users.some(function (item) { return item.id !== target.id && item.email === nextEmail; })) {
       throw appError('VALIDATION_ERROR', 'Email already in use');
     }
@@ -380,7 +402,7 @@ function createIdentityService(deps) {
     if (!nextDepartment || (nextDepartment.status !== 'active' && nextDepartmentId !== target.departmentId)) {
       throw appError('VALIDATION_ERROR', 'Department is required');
     }
-    if (nextStatus !== target.status && nextStatus === 'inactive' && !canDeactivateUser(snapshot, actor, target)) {
+    if (nextStatus !== target.status && (nextStatus === 'inactive' || nextStatus === 'suspended') && !canDeactivateUser(snapshot, actor, target)) {
       throw appError('FORBIDDEN', 'You cannot deactivate this user.');
     }
     if (nextStatus === 'inactive' && isOwnerUser(snapshot, target) && !isOwnerUser(snapshot, actor)) {
@@ -426,6 +448,113 @@ function createIdentityService(deps) {
       userId: actor.id, action: 'users.update', entityType: 'user', entityId: target.id,
       reference: nextEmail, before: target.name, after: nextName, requestId: requestId
     });
+    if (target.status === 'active' && nextStatus !== 'active' && authStore && typeof authStore.revokeUserSessions === 'function') {
+      authStore.revokeUserSessions(target.id, nextStatus === 'suspended' ? 'suspended' : 'deactivated');
+    }
+    return load(spreadsheet);
+  }
+
+  function requireOwnerActor(snapshot, actorUserId, message) {
+    var actor = requireActor(snapshot, actorUserId, message);
+    if (!isOwnerUser(snapshot, actor)) throw appError('FORBIDDEN', message);
+    return actor;
+  }
+
+  function approveUser(spreadsheet, payload, requestId) {
+    var snapshot = requireReady(load(spreadsheet));
+    var actor = requireOwnerActor(snapshot, payload.actorUserId, 'Only the Owner can approve registrations.');
+    var target = findUser(snapshot, text(payload.id));
+    if (!target) throw appError('NOT_FOUND', 'User was not found.');
+    if (text(target.status) !== 'pending') throw appError('VALIDATION_ERROR', 'That registration is not pending.');
+    var role = roleById(snapshot, payload.roleId);
+    if (!role || role.status !== 'active') throw appError('VALIDATION_ERROR', 'Role not found');
+    if (isOwnerRole(role)) throw appError('FORBIDDEN', 'You cannot assign that role.');
+    var department = findDepartment(snapshot, payload.departmentId);
+    if (!department || department.status !== 'active') throw appError('VALIDATION_ERROR', 'Department is required');
+    if (!authStore || typeof authStore.issueCredential !== 'function') {
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    var issued;
+    try {
+      issued = authStore.issueCredential({
+        userId: target.id,
+        username: target.email,
+        createdBy: actor.id,
+        requestId: requestId
+      });
+    } catch (error) {
+      if (error && error.expose && (error.code === 'CONFLICT' || error.code === 'INTERNAL_ERROR' || error.code === 'VALIDATION_ERROR')) {
+        throw error;
+      }
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    try {
+      mail.send({
+        to: target.email,
+        subject: 'Your ' + text(snapshot.settings && snapshot.settings.businessName || 'StockFlow') + ' sign-in password',
+        body: authPasswordEmailBody(target.name, issued.plaintext, snapshot.settings && snapshot.settings.businessName)
+      });
+    } catch (error) {
+      if (typeof authStore.revokeActiveCredentialsForUser === 'function') {
+        authStore.revokeActiveCredentialsForUser(target.id, 'email_failed');
+      }
+      throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+    }
+    issued.plaintext = '';
+    var stamp = nowIso();
+    var users = snapshot.users.map(function (item) {
+      if (item.id !== target.id) return item;
+      return {
+        id: item.id,
+        name: item.name,
+        email: item.email,
+        roleId: role.id,
+        role: role.legacyRole,
+        departmentId: department.id,
+        status: 'active',
+        lastLogin: item.lastLogin,
+        createdAt: item.createdAt,
+        updatedAt: stamp
+      };
+    });
+    var logs = [
+      userLog(actor, 'user_approved', target.id, target.name, 'status', 'pending', 'active'),
+      userLog(actor, 'role_changed', target.id, target.name, 'role', '', role.name),
+      userLog(actor, 'department_changed', target.id, target.name, 'department', '', department.name)
+    ];
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, logs.concat(snapshot.userAuditLogs));
+    systemAudit(spreadsheet, {
+      userId: actor.id, action: 'users.approve', entityType: 'user', entityId: target.id,
+      reference: target.email, before: 'pending', after: role.name + ' · ' + department.name, requestId: requestId
+    });
+    return load(spreadsheet);
+  }
+
+  function rejectUser(spreadsheet, payload, requestId) {
+    var snapshot = requireReady(load(spreadsheet));
+    var actor = requireOwnerActor(snapshot, payload.actorUserId, 'Only the Owner can reject registrations.');
+    var target = findUser(snapshot, text(payload.id));
+    if (!target) throw appError('NOT_FOUND', 'User was not found.');
+    if (text(target.status) !== 'pending') throw appError('VALIDATION_ERROR', 'That registration is not pending.');
+    var stamp = nowIso();
+    var users = snapshot.users.map(function (item) {
+      if (item.id !== target.id) return item;
+      return Object.assign({}, item, { status: 'rejected', updatedAt: stamp });
+    });
+    var log = userLog(actor, 'user_rejected', target.id, target.name, 'status', 'pending', 'rejected');
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, [log].concat(snapshot.userAuditLogs));
+    systemAudit(spreadsheet, {
+      userId: actor.id, action: 'users.reject', entityType: 'user', entityId: target.id,
+      reference: target.email, before: 'pending', after: 'rejected', requestId: requestId
+    });
+    if (authStore && typeof authStore.revokeUserSessions === 'function') {
+      authStore.revokeUserSessions(target.id, 'rejected');
+    }
+    if (authStore && typeof authStore.revokeActiveCredentialsForUser === 'function') {
+      authStore.revokeActiveCredentialsForUser(target.id, 'rejected');
+    }
     return load(spreadsheet);
   }
 
@@ -585,6 +714,86 @@ function createIdentityService(deps) {
     return load(spreadsheet);
   }
 
+  function actorMay(snapshot, actor, key) {
+    return hasPermission(snapshot, key, actor);
+  }
+
+  function presentSettings(snapshot, actor) {
+    var source = snapshot.settings;
+    if (!source) return null;
+    var settings = JSON.parse(JSON.stringify(source));
+    var seeSettings = isOwnerUser(snapshot, actor) || actorMay(snapshot, actor, 'settings.view');
+    var seeRoleAdmin = isOwnerUser(snapshot, actor)
+      || actorMay(snapshot, actor, 'roles.view')
+      || actorMay(snapshot, actor, 'roles.permissions.manage');
+    if (!seeSettings) {
+      settings.bankName = '';
+      settings.bankAccount = '';
+    }
+    if (!seeRoleAdmin) {
+      var own = {};
+      if (actor.roleId && settings.roleMatrix && settings.roleMatrix[actor.roleId]) {
+        own[actor.roleId] = settings.roleMatrix[actor.roleId];
+      }
+      settings.roleMatrix = own;
+    }
+    return settings;
+  }
+
+  function presentIdentity(snapshot, actor) {
+    var seeUsers = isOwnerUser(snapshot, actor) || actorMay(snapshot, actor, 'users.view');
+    var seeRoles = isOwnerUser(snapshot, actor) || actorMay(snapshot, actor, 'roles.view');
+    var users = seeUsers
+      ? snapshot.users.slice()
+      : snapshot.users.filter(function (user) { return user.id === actor.id; });
+    var roles = seeRoles || seeUsers
+      ? snapshot.roles.slice()
+      : snapshot.roles.filter(function (role) { return role.id === actor.roleId; });
+    var departments = seeUsers
+      ? snapshot.departments.slice()
+      : snapshot.departments.filter(function (dept) { return dept.id === actor.departmentId; });
+    var logs = (seeUsers || seeRoles) ? (snapshot.userAuditLogs || []).slice() : [];
+    return {
+      empty: snapshot.empty,
+      users: users,
+      roles: roles,
+      departments: departments,
+      settings: presentSettings(snapshot, actor),
+      userAuditLogs: logs
+    };
+  }
+
+  function identityIsInitialized(snapshot) {
+    if (!snapshot) return false;
+    if (snapshot.empty === false) return true;
+    if (snapshot.users && snapshot.users.length) return true;
+    if (snapshot.roles && snapshot.roles.length) return true;
+    if (snapshot.settings) return true;
+    return false;
+  }
+
+  function presentDispatchSnapshot(snapshot, actorUserId) {
+    if (!identityIsInitialized(snapshot)) return clientIdentitySnapshot(snapshot);
+    var actor = requireActor(snapshot, actorUserId, 'You cannot view identity.');
+    return presentIdentity(snapshot, actor);
+  }
+
+  function clientIdentitySnapshot(snapshot) {
+    if (!snapshot) return snapshot;
+    return {
+      empty: snapshot.empty,
+      users: snapshot.users,
+      roles: snapshot.roles,
+      departments: snapshot.departments,
+      settings: snapshot.settings,
+      userAuditLogs: snapshot.userAuditLogs
+    };
+  }
+
+  function isFullIdentitySnapshot(snapshot) {
+    return Boolean(snapshot && snapshot.identityScope === 'identity' && snapshot.settings);
+  }
+
   function updateSettings(spreadsheet, payload, requestId) {
     var snapshot = requireReady(load(spreadsheet));
     var actor = knownUser(snapshot, payload.actorUserId, 'You cannot edit settings.');
@@ -608,13 +817,31 @@ function createIdentityService(deps) {
     var payload = request.payload;
     var requestId = request.requestId ? String(request.requestId) : '';
     return locked(function (spreadsheet) {
-      if (action === 'identity.get') return okEnvelope(load(spreadsheet));
-      if (action === 'settings.get') return okEnvelope({ settings: load(spreadsheet).settings });
-      if (action === 'users.list') return okEnvelope({ users: load(spreadsheet).users });
+      if (action === 'identity.get') {
+        // Session-only principals are Users-only. The response still needs the
+        // full identity snapshot, including settings and the company logo.
+        var identitySnapshot = isFullIdentitySnapshot(request.principal && request.principal.snapshot)
+          ? request.principal.snapshot
+          : load(spreadsheet);
+        return okEnvelope(presentDispatchSnapshot(identitySnapshot, payload.actorUserId));
+      }
+      if (action === 'settings.get') {
+        var settingsSnapshot = requireReady(load(spreadsheet));
+        var settingsActor = requireActor(settingsSnapshot, payload.actorUserId, 'You cannot view settings.');
+        return okEnvelope({ settings: presentSettings(settingsSnapshot, settingsActor) });
+      }
+      if (action === 'users.list') {
+        var listSnapshot = load(spreadsheet);
+        if (listSnapshot.empty) return okEnvelope({ users: [] });
+        var listActor = requireActor(listSnapshot, payload.actorUserId, 'You cannot view users.');
+        return okEnvelope({ users: presentIdentity(listSnapshot, listActor).users });
+      }
       var result;
       if (action === 'identity.bootstrap') result = bootstrap(spreadsheet, payload, requestId);
       else if (action === 'users.create') result = createUser(spreadsheet, payload, requestId);
       else if (action === 'users.update') result = updateUser(spreadsheet, payload, requestId);
+      else if (action === 'users.approve') result = approveUser(spreadsheet, payload, requestId);
+      else if (action === 'users.reject') result = rejectUser(spreadsheet, payload, requestId);
       else if (action === 'roles.create') result = createRole(spreadsheet, payload, requestId);
       else if (action === 'roles.update') result = updateRole(spreadsheet, payload, requestId);
       else if (action === 'roles.setStatus') result = setRoleStatus(spreadsheet, payload, requestId);
@@ -622,9 +849,576 @@ function createIdentityService(deps) {
       else if (action === 'roles.updateMatrix') result = updateMatrix(spreadsheet, payload, requestId);
       else if (action === 'settings.update') result = updateSettings(spreadsheet, payload, requestId);
       else return errorEnvelope('UNKNOWN_ACTION', 'The action is not available.', { requestId: requestId });
-      return okEnvelope(result);
+      return okEnvelope(presentDispatchSnapshot(result, payload.actorUserId));
     });
   }
 
-  return { canHandle: canHandle, dispatch: dispatch };
+  function ownerEmail(value) {
+    var email = text(value).trim().toLowerCase();
+    if (!email) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw appError('VALIDATION_ERROR', 'Email is not valid.');
+    }
+    return email;
+  }
+
+  function ownerName(value) {
+    var name = text(value).trim();
+    if (!name) throw appError('VALIDATION_ERROR', 'Name and email are required');
+    return name;
+  }
+
+  function firstOwnerSettings() {
+    return {
+      businessName: '',
+      legalName: '',
+      logoUrl: '',
+      phone: '',
+      email: '',
+      address: '',
+      website: '',
+      registrationNo: '',
+      bankName: '',
+      bankAccount: '',
+      paymentTerms: '',
+      documentTerms: '',
+      currency: 'MYR',
+      defaultWarehouseId: '',
+      allowNegativeStock: false,
+      costingMethod: 'average',
+      batchTracking: false,
+      expiryTracking: false,
+      defaultCustomerId: '',
+      allowDiscount: false,
+      allowReturns: false,
+      enabledPaymentMethods: ['cash'],
+      roleMatrix: { 'role-owner': fullPermissions() }
+    };
+  }
+
+  function activeCredentialFor(userId) {
+    var rows = authStore.readCredentials();
+    var i;
+    for (i = 0; i < rows.length; i += 1) {
+      if (rows[i].userId === userId && rows[i].status === 'active') return rows[i];
+    }
+    return null;
+  }
+
+  function authStoreHasUsableState() {
+    var credentials = authStore.readCredentials();
+    var i;
+    for (i = 0; i < credentials.length; i += 1) {
+      if (credentials[i].status === 'active') return true;
+    }
+    var sessions = authStore.readSessions();
+    for (i = 0; i < sessions.length; i += 1) {
+      if (!sessions[i].revokedAt) return true;
+    }
+    return false;
+  }
+
+  function ownerSetupIncompleteError() {
+    return appError(
+      'INTERNAL_ERROR',
+      'First Owner setup did not finish after the credential was stored. Do not re-run bootstrapFirstOwner. Re-issue the Owner credential from the editor.'
+    );
+  }
+
+  function identityRollbackFailedError() {
+    return appError(
+      'INTERNAL_ERROR',
+      'First Owner setup failed and identity rollback did not finish. Do not re-run bootstrapFirstOwner or reissueOwnerCredential. Clear Users, Roles, Departments, Settings, RolePermissions, and UserAuditLogs, then run bootstrapFirstOwner again.'
+    );
+  }
+
+  function requireUninitialized(spreadsheet) {
+    repository.ensure(spreadsheet);
+    var snapshot = load(spreadsheet);
+    if (identityIsInitialized(snapshot)) throw appError('CONFLICT', 'Identity is already initialized.');
+    if (snapshot.departments && snapshot.departments.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (snapshot.userAuditLogs && snapshot.userAuditLogs.length) {
+      throw appError('CONFLICT', 'Identity is already initialized.');
+    }
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    authStore.ensureSheets();
+    if (authStoreHasUsableState()) throw appError('CONFLICT', 'Identity is already initialized.');
+    return snapshot;
+  }
+
+  function rollbackFirstOwner(spreadsheet) {
+    repository.writeUsers(spreadsheet, []);
+    repository.writeRoles(spreadsheet, []);
+    repository.writeDepartments(spreadsheet, []);
+    repository.writeAudits(spreadsheet, []);
+    repository.writeMatrix(spreadsheet, {});
+    var settingsSheet = sheets.getSheet(spreadsheet, 'Settings');
+    if (settingsSheet) sheets.replaceObjects(settingsSheet, []);
+  }
+
+  function restoreUncommittedIdentity(spreadsheet, userId) {
+    if (activeCredentialFor(userId)) throw ownerSetupIncompleteError();
+    try {
+      rollbackFirstOwner(spreadsheet);
+    } catch (rollbackError) {
+      throw identityRollbackFailedError();
+    }
+  }
+
+  // AUTH-3: operator-only first Owner. Not an HTTP action. Holds the script
+  // lock, rechecks empty identity, hardcodes the Owner role, and issues an
+  // AUTH-1 credential. Client role / permissions / isOwner / actorUserId are
+  // ignored. The generated secret is returned to the editor caller only.
+  // Identity writes and credential issuance share one try. Commit point is an
+  // active u-owner credential: earlier failures roll identity back; later
+  // failures keep identity+credential and require reissueOwnerCredential().
+  // If rollback itself throws, the error says rollback did not finish.
+  // KDF counters are never reset or reused.
+  function bootstrapFirstOwner(input) {
+    var payload = input && typeof input === 'object' ? input : {};
+    var name = ownerName(payload.name);
+    var email = ownerEmail(payload.email);
+    return locked(function (spreadsheet) {
+      requireUninitialized(spreadsheet);
+      authReadPepper();
+      var stamp = nowIso();
+      var department = { id: 'dept-management', name: 'Management', status: 'active' };
+      var role = {
+        id: 'role-owner',
+        name: 'Owner',
+        description: 'Full system access. Protected account.',
+        status: 'active',
+        protected: true,
+        legacyRole: 'owner',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var user = {
+        id: 'u-owner',
+        name: name,
+        email: email,
+        roleId: role.id,
+        role: role.legacyRole,
+        departmentId: department.id,
+        status: 'active',
+        lastLogin: 'Never',
+        createdAt: stamp,
+        updatedAt: stamp
+      };
+      var settings = firstOwnerSettings();
+      var log = userLog(user, 'user_created', user.id, user.name, 'user', '', user.name + ' · ' + role.name);
+      var issued;
+      try {
+        repository.writeDepartments(spreadsheet, [department]);
+        repository.writeRoles(spreadsheet, [role]);
+        repository.writeUsers(spreadsheet, [user]);
+        repository.writeSettings(spreadsheet, settings);
+        repository.writeAudits(spreadsheet, [log]);
+        issued = authStore.issueCredential({
+          userId: user.id,
+          username: email,
+          createdBy: user.id,
+          requestId: 'identity.bootstrapFirstOwner'
+        });
+        systemAudit(spreadsheet, {
+          userId: user.id,
+          action: 'identity.bootstrapFirstOwner',
+          entityType: 'user',
+          entityId: user.id,
+          reference: email,
+          before: '',
+          after: user.name,
+          requestId: 'identity.bootstrapFirstOwner'
+        });
+      } catch (error) {
+        if (activeCredentialFor(user.id)) throw ownerSetupIncompleteError();
+        restoreUncommittedIdentity(spreadsheet, user.id);
+        throw error;
+      }
+      return {
+        ok: true,
+        user: { id: user.id, name: user.name, email: user.email, roleId: user.roleId, status: user.status },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  // One-time DEV recovery: replace the seeded demo Owner (aina@coolslurppy.my)
+  // with the real Owner identity. Editor only. Not an HTTP action. Finds the
+  // active demo user by email so both AUTH-3 `u-owner` and frontend-seed
+  // `u-aina` rows match, then keeps that id, roles, departments, permissions,
+  // and unrelated users. Issues a fresh AUTH-1 credential and revokes demo
+  // Owner sessions. Repeat runs refuse after the demo email is gone.
+  var DEV_DEMO_OWNER_EMAIL = 'aina@coolslurppy.my';
+  var DEV_REAL_OWNER_NAME = 'Faizal Razak';
+  var DEV_REAL_OWNER_EMAIL = 'muhammadfaizal.razak@gmail.com';
+
+  function requireDevEnvironment(message) {
+    if (typeof PropertiesService === 'undefined' || !PropertiesService.getScriptProperties) {
+      throw appError('INTERNAL_ERROR', 'Script Properties are not available.');
+    }
+    var environment = PropertiesService.getScriptProperties().getProperty('ENVIRONMENT');
+    if (String(environment || '') !== 'DEV') {
+      throw appError('FORBIDDEN', message || 'Demo Owner replacement is allowed on DEV only.');
+    }
+  }
+
+  function restoreOwnerRows(spreadsheet, users, audits) {
+    repository.writeUsers(spreadsheet, users);
+    repository.writeAudits(spreadsheet, audits);
+  }
+
+  function recoveryLooksLikeOwner(snapshot, user) {
+    if (!user) return false;
+    if (isOwnerUser(snapshot, user)) return true;
+    if (text(user.role).trim().toLowerCase() === 'owner') return true;
+    if (text(user.roleId).trim() === 'role-owner') return true;
+    var role = roleById(snapshot, text(user.roleId).trim());
+    if (!role) return false;
+    return isOwnerRole(role) || text(role.name).trim().toLowerCase() === 'owner' || text(role.legacyRole).trim().toLowerCase() === 'owner';
+  }
+
+  function findActiveUserByEmail(snapshot, email) {
+    var found = null;
+    var i;
+    var user;
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      if (text(user.email).trim().toLowerCase() !== email) continue;
+      if (text(user.status).trim().toLowerCase() !== 'active') continue;
+      if (found) throw appError('CONFLICT', 'The Owner account is not available.');
+      found = user;
+    }
+    return found;
+  }
+
+  function findActiveOwnerAccount(snapshot) {
+    var byId = null;
+    var byRole = null;
+    var byTarget = null;
+    var i;
+    var user;
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      if (text(user.status).trim().toLowerCase() !== 'active') continue;
+      if (text(user.id).trim() === 'u-owner') byId = user;
+      if (text(user.email).trim().toLowerCase() === targetEmail) byTarget = user;
+      if (!byRole && recoveryLooksLikeOwner(snapshot, user)) byRole = user;
+    }
+    if (byId && recoveryLooksLikeOwner(snapshot, byId)) return byId;
+    if (byTarget) return byTarget;
+    return byRole || byId;
+  }
+
+  function replaceDevDemoOwner() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    requireDevEnvironment();
+    authReadPepper();
+    var demoEmail = ownerEmail(DEV_DEMO_OWNER_EMAIL);
+    var targetName = ownerName(DEV_REAL_OWNER_NAME);
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var owner = findActiveUserByEmail(snapshot, demoEmail);
+      if (!owner) {
+        var currentOwner = findActiveOwnerAccount(snapshot);
+        var currentOwnerEmail = currentOwner ? text(currentOwner.email).trim().toLowerCase() : '';
+        if (currentOwnerEmail === targetEmail) {
+          throw appError('CONFLICT', 'The demo Owner has already been replaced.');
+        }
+        if (currentOwner) {
+          throw appError('CONFLICT', 'The active Owner is not the DEV demo account.');
+        }
+        throw appError('CONFLICT', 'The Owner account is not available.');
+      }
+      var currentEmail = text(owner.email).trim().toLowerCase();
+      if (currentEmail === targetEmail) {
+        throw appError('CONFLICT', 'The demo Owner has already been replaced.');
+      }
+      if (currentEmail !== demoEmail) {
+        throw appError('CONFLICT', 'The active Owner is not the DEV demo account.');
+      }
+      var i;
+      for (i = 0; i < snapshot.users.length; i += 1) {
+        if (snapshot.users[i].id !== owner.id && text(snapshot.users[i].email).trim().toLowerCase() === targetEmail) {
+          throw appError('CONFLICT', 'The target Owner email already exists.');
+        }
+      }
+      var previousUsers = snapshot.users.slice();
+      var previousAudits = snapshot.userAuditLogs.slice();
+      var stamp = nowIso();
+      var nextOwner = {
+        id: owner.id,
+        name: targetName,
+        email: targetEmail,
+        roleId: owner.roleId,
+        role: owner.role,
+        departmentId: owner.departmentId,
+        status: owner.status,
+        lastLogin: owner.lastLogin,
+        createdAt: owner.createdAt,
+        updatedAt: stamp
+      };
+      var users = snapshot.users.map(function (item) {
+        return item.id === owner.id ? nextOwner : item;
+      });
+      var logs = [
+        userLog(nextOwner, 'user_updated', owner.id, targetName, 'name', owner.name, targetName),
+        userLog(nextOwner, 'user_updated', owner.id, targetName, 'email', owner.email, targetEmail)
+      ];
+      var issued;
+      try {
+        repository.writeUsers(spreadsheet, users);
+        repository.writeAudits(spreadsheet, logs.concat(snapshot.userAuditLogs));
+        issued = authStore.issueCredential({
+          userId: owner.id,
+          username: targetEmail,
+          createdBy: owner.id,
+          requestId: 'identity.replaceDevDemoOwner'
+        });
+        systemAudit(spreadsheet, {
+          userId: owner.id,
+          action: 'identity.replaceDevDemoOwner',
+          entityType: 'user',
+          entityId: owner.id,
+          reference: targetEmail,
+          before: owner.email,
+          after: targetEmail,
+          requestId: 'identity.replaceDevDemoOwner'
+        });
+      } catch (error) {
+        var active = activeCredentialFor(owner.id);
+        if (active && active.username === targetEmail) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'Demo Owner replacement stored a credential but did not finish. Do not re-run replaceDevDemoOwner. Re-issue the Owner credential from the editor.'
+          );
+        }
+        try {
+          restoreOwnerRows(spreadsheet, previousUsers, previousAudits);
+        } catch (rollbackError) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'Demo Owner replacement failed and identity rollback did not finish. Do not re-run replaceDevDemoOwner. Restore the Users row for u-owner, then retry.'
+          );
+        }
+        throw error;
+      }
+      return {
+        ok: true,
+        user: {
+          id: nextOwner.id,
+          name: nextOwner.name,
+          email: nextOwner.email,
+          roleId: nextOwner.roleId,
+          status: nextOwner.status
+        },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  // AUTH-3 recovery: Owner identity and credential already exist, but the
+  // bootstrap secret was not returned. Editor only. Replaces the u-owner
+  // credential through AUTH-1 issueCredential. Does not reset KDF counters.
+  function reissueOwnerCredential() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var user = findActiveOwnerAccount(snapshot);
+      if (!user) {
+        throw appError('CONFLICT', 'The Owner account is not available.');
+      }
+      var issued = authStore.issueCredential({
+        userId: user.id,
+        username: user.email,
+        createdBy: user.id,
+        requestId: 'identity.reissueOwnerCredential'
+      });
+      systemAudit(spreadsheet, {
+        userId: user.id,
+        action: 'identity.reissueOwnerCredential',
+        entityType: 'user',
+        entityId: user.id,
+        reference: user.email,
+        before: '',
+        after: user.name,
+        requestId: 'identity.reissueOwnerCredential'
+      });
+      return {
+        ok: true,
+        user: { id: user.id, name: user.name, email: user.email, roleId: user.roleId, status: user.status },
+        secret: issued.plaintext,
+        source: issued.source,
+        entropyBits: issued.entropyBits
+      };
+    });
+  }
+
+  function captureCredentialVerifier(record) {
+    if (!record || !record.secretHash) return null;
+    return {
+      algorithm: record.algorithm,
+      secretHash: record.secretHash,
+      rotatedAt: record.rotatedAt,
+      updatedAt: record.updatedAt,
+      createdBy: record.createdBy
+    };
+  }
+
+  function findOwnerForCredentialEmail(snapshot) {
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    var activeOwner = null;
+    var inactiveOwner = null;
+    var emailUser = null;
+    var i;
+    var user;
+    var status;
+    for (i = 0; i < snapshot.users.length; i += 1) {
+      user = snapshot.users[i];
+      status = text(user.status).trim().toLowerCase();
+      if (text(user.email).trim().toLowerCase() === targetEmail) {
+        if (emailUser && emailUser.id !== user.id) {
+          throw appError('CONFLICT', 'The Owner account is not available.');
+        }
+        emailUser = user;
+      }
+      if (!recoveryLooksLikeOwner(snapshot, user)) continue;
+      if (status === 'active') {
+        if (!activeOwner || text(user.id).trim() === 'u-owner') activeOwner = user;
+      } else if (!inactiveOwner) {
+        inactiveOwner = user;
+      }
+    }
+    if (emailUser && recoveryLooksLikeOwner(snapshot, emailUser) && text(emailUser.status).trim().toLowerCase() === 'active') {
+      return emailUser;
+    }
+    if (activeOwner) return activeOwner;
+    if (emailUser) return emailUser;
+    return inactiveOwner;
+  }
+
+  function requireVerifiedOwnerForEmail(snapshot) {
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    var user = findOwnerForCredentialEmail(snapshot);
+    if (!user) throw appError('CONFLICT', 'The Owner account is not available.');
+    if (text(user.status).trim().toLowerCase() !== 'active') {
+      throw appError('CONFLICT', 'The Owner account is not active.');
+    }
+    if (!recoveryLooksLikeOwner(snapshot, user)) {
+      throw appError('FORBIDDEN', 'Only the Owner account can use this recovery.');
+    }
+    if (text(user.email).trim().toLowerCase() !== targetEmail) {
+      throw appError('CONFLICT', 'The Owner email does not match the verified DEV Owner mailbox.');
+    }
+    return user;
+  }
+
+  // DEV recovery: mint a new AUTH-1 Owner password and email it to the
+  // verified Owner mailbox. Editor only. Not an HTTP action. Does not change
+  // the Owner id, role, department, or permissions. Does not return the
+  // plaintext when mail succeeds. Email failure restores the previous
+  // verifier when possible.
+  function reissueOwnerCredentialAndEmail() {
+    if (!authStore) throw appError('INTERNAL_ERROR', 'Backend configuration is incomplete.');
+    requireDevEnvironment('Owner credential email is allowed on DEV only.');
+    authReadPepper();
+    var targetEmail = ownerEmail(DEV_REAL_OWNER_EMAIL);
+    return locked(function (spreadsheet) {
+      repository.ensure(spreadsheet);
+      var snapshot = load(spreadsheet);
+      if (!identityIsInitialized(snapshot)) {
+        throw appError('CONFLICT', 'Identity is not initialized.');
+      }
+      var user = requireVerifiedOwnerForEmail(snapshot);
+      var previous = captureCredentialVerifier(activeCredentialFor(user.id));
+      var issued = authStore.issueCredential({
+        userId: user.id,
+        username: targetEmail,
+        createdBy: user.id,
+        requestId: 'identity.reissueOwnerCredentialAndEmail'
+      });
+      try {
+        var sent = mail.send({
+          to: targetEmail,
+          subject: 'Your ' + text(snapshot.settings && snapshot.settings.businessName || 'StockFlow') + ' sign-in password',
+          body: authPasswordEmailBody(user.name, issued.plaintext, snapshot.settings && snapshot.settings.businessName)
+        });
+        if (!sent || sent.ok !== true) {
+          throw appError('INTERNAL_ERROR', 'The request could not be completed.');
+        }
+      } catch (error) {
+        var restored = false;
+        if (previous && typeof authStore.restoreCredentialVerifier === 'function') {
+          try {
+            authStore.restoreCredentialVerifier({
+              userId: user.id,
+              previous: previous,
+              requestId: 'identity.reissueOwnerCredentialAndEmail'
+            });
+            restored = true;
+          } catch (ignored) {
+            restored = false;
+          }
+        }
+        if (issued) issued.plaintext = '';
+        if (restored) {
+          throw appError(
+            'INTERNAL_ERROR',
+            'The credential email could not be sent. The previous Owner password is still active. Retry reissueOwnerCredentialAndEmail after mail is working.'
+          );
+        }
+        throw appError(
+          'INTERNAL_ERROR',
+          'Owner credential email failed after a new password was stored. The previous password could not be restored. Do not re-run replaceDevDemoOwner. Run reissueOwnerCredential in the editor and copy the secret from the result, or retry reissueOwnerCredentialAndEmail after mail is working.'
+        );
+      }
+      issued.plaintext = '';
+      systemAudit(spreadsheet, {
+        userId: user.id,
+        action: 'identity.reissueOwnerCredentialAndEmail',
+        entityType: 'user',
+        entityId: user.id,
+        reference: targetEmail,
+        before: '',
+        after: 'email_sent',
+        requestId: 'identity.reissueOwnerCredentialAndEmail'
+      });
+      return {
+        ok: true,
+        email: targetEmail,
+        message: 'Credential email sent.',
+        user: {
+          id: user.id,
+          roleId: user.roleId,
+          departmentId: user.departmentId,
+          status: user.status
+        }
+      };
+    });
+  }
+
+  return {
+    canHandle: canHandle,
+    dispatch: dispatch,
+    bootstrapFirstOwner: bootstrapFirstOwner,
+    replaceDevDemoOwner: replaceDevDemoOwner,
+    reissueOwnerCredential: reissueOwnerCredential,
+    reissueOwnerCredentialAndEmail: reissueOwnerCredentialAndEmail
+  };
 }
