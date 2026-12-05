@@ -36,6 +36,7 @@ var ACTION_AUTHORIZATION = {
   'auth.login': authPublic(),
   'auth.logout': authSessionOnly(),
   'auth.session': authSessionOnly(),
+  'auth.revokeUserSessions': authOwnerOnly(),
   'auth.register': authPublic(),
   'auth.forgotPassword': authPublic(),
   'auth.resetPassword': authPublic(),

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   createFakeDrive,
   createFakeSpreadsheet,
@@ -8,6 +11,8 @@ import {
   attachAuthServices,
   seedIdentity,
 } from './harness.js'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 function app() {
   const spreadsheet = createFakeSpreadsheet()
@@ -218,4 +223,58 @@ test('staff can read dashboard and reports', () => {
   const pjkm = call(backend, 'pjkm.911', { actorUserId: 'u-mei', month: '2026-09' })
   assert.equal(pjkm.ok, true)
   assert.equal(pjkm.data.blocks.length, 0)
+})
+
+test('dashboard.get reads only KPI sheets and keeps the existing envelope', () => {
+  const backend = ready()
+  const names = []
+  const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+  backend.spreadsheet.getSheetByName = (name) => {
+    names.push(name)
+    return original(name)
+  }
+  const dashboard = call(backend, 'dashboard.get', {
+    actorUserId: 'u-aina', today: TODAY, preset: '30d', warehouseId: 'all',
+  })
+  assert.equal(dashboard.ok, true)
+  assert.equal(dashboard.data.totalSales, 0)
+  assert.equal(dashboard.data.purchaseCount, 0)
+  assert.equal(Object.prototype.hasOwnProperty.call(dashboard.data, 'salesCount'), true)
+  const unique = [...new Set(names)]
+  const forbidden = [
+    'ProductionSessions', 'ProductionOrders', 'Boms', 'Receivings', 'Dispatches',
+    'Expenses', 'Customers', 'Suppliers', 'StockMovements', 'HalalCertificates',
+  ]
+  for (const name of forbidden) {
+    assert.equal(unique.includes(name), false, name)
+  }
+  assert.equal(backend.spreadsheet.store.ProductionSessions, undefined)
+  assert.equal(backend.spreadsheet.store.Receivings, undefined)
+})
+
+test('dashboard.get implementation stays on KPI sources only', () => {
+  const source = fs.readFileSync(path.join(root, 'apps-script/services/reportingService.js'), 'utf8')
+  assert.equal(source.includes('function dashboardSources(spreadsheet)'), true)
+  assert.equal(source.includes('dashboardPayload(dashboardSources(spreadsheet), payload)'), true)
+  assert.equal(source.includes("action === 'dashboard.get'"), true)
+  const getBlock = source.slice(source.indexOf("if (action === 'dashboard.get')"), source.indexOf('if (action === \'reports.sales\''))
+  assert.equal(getBlock.includes('sources(spreadsheet)'), false)
+  assert.equal(getBlock.includes('readSessions'), false)
+  assert.equal(getBlock.includes('readOrders'), false)
+})
+
+test('in-process dashboard.get is faster than a full reports.inventory read', () => {
+  const backend = ready()
+  const dashStart = Date.now()
+  const dashboard = call(backend, 'dashboard.get', {
+    actorUserId: 'u-aina', today: TODAY, preset: '30d', warehouseId: 'all',
+  })
+  const dashboardMs = Date.now() - dashStart
+  assert.equal(dashboard.ok, true)
+  const reportStart = Date.now()
+  const inventory = call(backend, 'reports.inventory', { actorUserId: 'u-aina', today: TODAY, warehouseId: 'all' })
+  const inventoryMs = Date.now() - reportStart
+  assert.equal(inventory.ok, true)
+  assert.equal(dashboardMs < 2000, true, `dashboard.get ${dashboardMs}ms`)
+  assert.equal(inventoryMs < 5000, true, `reports.inventory ${inventoryMs}ms`)
 })

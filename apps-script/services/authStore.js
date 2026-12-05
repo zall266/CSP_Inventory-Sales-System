@@ -253,14 +253,17 @@ function createAuthStore(dependencies) {
       var token = authRandomToken(keyedOptions(spreadsheet));
       recordKdfAdvance(spreadsheet);
       var now = stamp();
+      var rememberMe = Boolean(input && (input.rememberMe === true || input.rememberMe === 'true'));
+      var absoluteMs = rememberMe ? AUTH_SESSION_REMEMBER_ABSOLUTE_MS : AUTH_SESSION_ABSOLUTE_MS;
+      var idleMs = rememberMe ? AUTH_SESSION_REMEMBER_IDLE_MS : AUTH_SESSION_IDLE_MS;
       var record = {
         id: createId(),
         userId: userId,
         tokenHash: authHashToken(token),
         createdAt: now,
         lastSeenAt: now,
-        expiresAt: isoPlus(AUTH_SESSION_ABSOLUTE_MS),
-        idleExpiresAt: isoPlus(AUTH_SESSION_IDLE_MS),
+        expiresAt: isoPlus(absoluteMs),
+        idleExpiresAt: isoPlus(idleMs),
         revokedAt: '',
         revokedReason: ''
       };
@@ -280,6 +283,32 @@ function createAuthStore(dependencies) {
     return false;
   }
 
+  function isRememberSession(item) {
+    var created = Date.parse(item && item.createdAt);
+    var absolute = Date.parse(item && item.expiresAt);
+    if (!isFinite(created) || !isFinite(absolute)) return false;
+    return (absolute - created) > (AUTH_SESSION_ABSOLUTE_MS * 2);
+  }
+
+  function sessionIdleWindowMs(item) {
+    return isRememberSession(item) ? AUTH_SESSION_REMEMBER_IDLE_MS : AUTH_SESSION_IDLE_MS;
+  }
+
+  function sessionTouchMs(item) {
+    return isRememberSession(item) ? AUTH_SESSION_TOUCH_REMEMBER_MS : AUTH_SESSION_TOUCH_STANDARD_MS;
+  }
+
+  function shouldWriteSessionTouch(item, now, nextIdleMs) {
+    var lastSeen = Date.parse(item.lastSeenAt);
+    var touchEvery = sessionTouchMs(item);
+    if (!isFinite(lastSeen) || now - lastSeen >= touchEvery) return true;
+    var currentIdle = Date.parse(item.idleExpiresAt);
+    if (!isFinite(currentIdle)) return true;
+    if (currentIdle - now <= touchEvery) return true;
+    if (nextIdleMs - currentIdle >= touchEvery) return true;
+    return false;
+  }
+
   function validateSession(token) {
     return guarded(function () {
       var spreadsheet = open();
@@ -287,24 +316,31 @@ function createAuthStore(dependencies) {
       var sessions = repo.readSessions(spreadsheet);
       var now = clock().getTime();
       var found = null;
+      var dirty = false;
       var i;
       for (i = 0; i < sessions.length; i += 1) {
         var item = sessions[i];
         if (item.revokedAt) continue;
         if (!authTimingSafeEqual(authHexToBytes(item.tokenHash), authHexToBytes(hash))) continue;
         if (sessionExpired(item, now)) return null;
-        var nextIdleMs = now + AUTH_SESSION_IDLE_MS;
+        var idleMs = sessionIdleWindowMs(item);
+        var nextIdleMs = now + idleMs;
         var absoluteMs = Date.parse(item.expiresAt);
         if (nextIdleMs > absoluteMs) nextIdleMs = absoluteMs;
-        var updated = Object.assign({}, item, {
-          lastSeenAt: stamp(),
-          idleExpiresAt: nowIso(new Date(nextIdleMs))
-        });
-        sessions[i] = updated;
-        found = updated;
+        if (shouldWriteSessionTouch(item, now, nextIdleMs)) {
+          var updated = Object.assign({}, item, {
+            lastSeenAt: stamp(),
+            idleExpiresAt: nowIso(new Date(nextIdleMs))
+          });
+          sessions[i] = updated;
+          found = updated;
+          dirty = true;
+        } else {
+          found = item;
+        }
         break;
       }
-      if (found) repo.writeSessions(spreadsheet, sessions);
+      if (dirty) repo.writeSessions(spreadsheet, sessions);
       return found;
     });
   }

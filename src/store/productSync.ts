@@ -1,6 +1,7 @@
 import { identityApiUrl, postIdentityAction } from '@/api/identityApi'
 import { createSeedData } from '@/data/seed'
 import { canBootstrapFromRead, enqueueHydrate, hydrateRead, reportLoadError } from '@/store/hydrateQueue'
+import { mastersHydrated } from '@/store/masterSync'
 import type { Product } from '@/types'
 
 type ProductSlice = {
@@ -31,6 +32,7 @@ function sliceFrom(data: { products?: Product[] } | null): ProductSlice | null {
 }
 
 async function ensureMasters() {
+  if (mastersHydrated()) return
   const loaded = await hydrateRead(postIdentityAction, 'masters.get', {})
   const data = loaded.data as { warehouses?: unknown[]; categories?: unknown[] } | null
   if (canBootstrapFromRead(loaded) && data?.warehouses?.length && data?.categories?.length) return

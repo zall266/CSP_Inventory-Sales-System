@@ -3380,6 +3380,32 @@ export const db = {
     return true
   },
 
+  revokeUserSessions(userId: string) {
+    const actor = currentUser(state)
+    if (!isOwnerUser(state, actor)) {
+      toast('Permission denied', 'Only the Owner can revoke user sessions.', 'danger')
+      return false
+    }
+    const target = state.users.find((item) => item.id === userId)
+    if (!target) return false
+    if (identityApiUrl()) {
+      void postIdentityAction('auth.revokeUserSessions', { userId: target.id })
+        .then((result) => {
+          if (!result.ok) {
+            toast('Could not revoke sessions', result.error?.message || 'The server rejected the request.', 'danger')
+            return
+          }
+          toast('Sessions revoked', target.name)
+        })
+        .catch(() => {
+          toast('Could not revoke sessions', 'Could not reach the server.', 'danger')
+        })
+    } else {
+      toast('Sessions revoked', target.name)
+    }
+    return true
+  },
+
   approvePendingUser(id: string, input: { roleId: string; departmentId: string }) {
     const actor = currentUser(state)
     if (!canApproveRegistrations(state, actor)) {
@@ -10385,9 +10411,32 @@ startIdentityHydration({
   onSettled(ok) {
     if (ok) markWorkspaceReady(sessionUserId, gen)
     else markWorkspaceFailed(sessionUserId, gen)
+    if (identityApiUrl()) scheduleBackgroundModuleHydrations(gen)
   },
 })
+  if (!identityApiUrl()) startBackgroundModuleHydrations(gen)
+}
 
+function scheduleBackgroundModuleHydrations(gen: number) {
+  const start = () => {
+    try {
+      startBackgroundModuleHydrations(gen)
+    } catch {
+      // Background hydration must not block Dashboard first paint.
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setTimeout(start, 0)
+      })
+    })
+    return
+  }
+  setTimeout(start, 0)
+}
+
+function startBackgroundModuleHydrations(gen: number) {
 startMasterHydration({
   apply(slice) {
     applyHydratedSlice(gen, { warehouses: slice.warehouses, categories: slice.categories })

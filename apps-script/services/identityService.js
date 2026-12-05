@@ -802,7 +802,10 @@ function createIdentityService(deps) {
     var requestId = request.requestId ? String(request.requestId) : '';
     return locked(function (spreadsheet) {
       if (action === 'identity.get') {
-        return okEnvelope(presentDispatchSnapshot(load(spreadsheet), payload.actorUserId));
+        var identitySnapshot = request.principal && request.principal.snapshot
+          ? request.principal.snapshot
+          : load(spreadsheet);
+        return okEnvelope(presentDispatchSnapshot(identitySnapshot, payload.actorUserId));
       }
       if (action === 'settings.get') {
         var settingsSnapshot = requireReady(load(spreadsheet));

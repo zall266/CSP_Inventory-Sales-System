@@ -46,6 +46,7 @@ function createRouter(backend) {
     if (!principal || !principal.authenticated) {
       throw appError('UNAUTHORIZED', 'The session is not valid.');
     }
+    request.principal = principal;
     payload.actorUserId = principal.userId;
     if (!spec) {
       if (serviceCanHandle(action)) {

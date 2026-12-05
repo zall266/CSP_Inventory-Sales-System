@@ -326,3 +326,134 @@ test('AUTH-1 does not store session tokens in frontend localStorage persistence'
   assert.equal(dbSource.includes('sessionToken'), false)
   assert.equal(dbSource.includes('localStorage.setItem') && dbSource.includes('stockflow-prototype-v8'), true)
 })
+
+test('auth.login Remember Me returns 180-day expiry and standard login keeps 12 hours', () => {
+  const { backend, ownerSecret } = ready()
+  const remembered = call(backend, 'auth.login', {
+    email: 'owner@coolslurppy.my',
+    password: ownerSecret.plaintext,
+    rememberMe: true,
+  })
+  assert.equal(remembered.ok, true, remembered.error && remembered.error.message)
+  const rememberMs = Date.parse(remembered.data.expiresAt) - backend.now()
+  assert.equal(rememberMs, backend.context.AUTH_SESSION_REMEMBER_ABSOLUTE_MS)
+  const rememberIdle = Date.parse(remembered.data.idleExpiresAt) - backend.now()
+  assert.equal(rememberIdle, backend.context.AUTH_SESSION_REMEMBER_IDLE_MS)
+
+  const standard = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  const standardMs = Date.parse(standard.data.expiresAt) - backend.now()
+  assert.equal(standardMs, backend.context.AUTH_SESSION_ABSOLUTE_MS)
+})
+
+test('Remember Me idle timeout is 30 days and activity cannot pass the absolute lifetime', () => {
+  const { backend, ownerSecret } = ready()
+  const login = call(backend, 'auth.login', {
+    email: 'owner@coolslurppy.my',
+    password: ownerSecret.plaintext,
+    rememberMe: true,
+  })
+  assert.equal(login.ok, true)
+  backend.tick(29 * 24 * 60 * 60 * 1000)
+  const live = call(backend, 'auth.session', {}, { sessionToken: login.data.token })
+  assert.equal(live.ok, true)
+
+  const idleBackend = ready()
+  const idleLogin = call(idleBackend.backend, 'auth.login', {
+    email: 'owner@coolslurppy.my',
+    password: idleBackend.ownerSecret.plaintext,
+    rememberMe: true,
+  })
+  idleBackend.backend.tick(idleBackend.backend.context.AUTH_SESSION_REMEMBER_IDLE_MS)
+  const idle = call(idleBackend.backend, 'auth.session', {}, { sessionToken: idleLogin.data.token })
+  assert.equal(idle.ok, false)
+  assert.equal(idle.error.code, 'UNAUTHORIZED')
+
+  const absBackend = ready()
+  const absLogin = call(absBackend.backend, 'auth.login', {
+    email: 'owner@coolslurppy.my',
+    password: absBackend.ownerSecret.plaintext,
+    rememberMe: true,
+  })
+  absBackend.backend.tick(absBackend.backend.context.AUTH_SESSION_REMEMBER_ABSOLUTE_MS)
+  const expired = call(absBackend.backend, 'auth.session', {}, { sessionToken: absLogin.data.token })
+  assert.equal(expired.ok, false)
+})
+
+test('Owner can revoke another user sessions and staff cannot', () => {
+  const { backend, ownerSecret, staffSecret } = ready()
+  const staff = loginOk(backend, 'mei@coolslurppy.my', staffSecret.plaintext)
+  const owner = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  const denied = call(backend, 'auth.revokeUserSessions', { userId: 'u-owner' }, { sessionToken: staff.data.token })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error.code, 'FORBIDDEN')
+  const revoked = call(backend, 'auth.revokeUserSessions', { userId: 'u-staff' }, { sessionToken: owner.data.token })
+  assert.equal(revoked.ok, true, revoked.error && revoked.error.message)
+  assert.equal(revoked.data.revoked, true)
+  const staffAgain = call(backend, 'auth.session', {}, { sessionToken: staff.data.token })
+  assert.equal(staffAgain.ok, false)
+  const ownerStill = call(backend, 'auth.session', {}, { sessionToken: owner.data.token })
+  assert.equal(ownerStill.ok, true)
+})
+
+test('auth.login and auth.session skip full identity sheet reads', () => {
+  const { backend, ownerSecret } = ready()
+  function track(spreadsheet) {
+    const names = []
+    const original = spreadsheet.getSheetByName.bind(spreadsheet)
+    spreadsheet.getSheetByName = (name) => {
+      names.push(name)
+      return original(name)
+    }
+    return names
+  }
+  const loginNames = track(backend.spreadsheet)
+  loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  assert.equal(loginNames.includes('Users'), true)
+  assert.equal(loginNames.includes('AuthSessions'), true)
+  assert.equal(loginNames.includes('AuthCredentials'), true)
+  assert.equal(loginNames.includes('RolePermissions'), false)
+  assert.equal(loginNames.includes('UserAuditLogs'), false)
+  assert.equal(loginNames.some((name) => name === 'CompanyLogo' || name === 'Drive'), false)
+
+  const sessionNames = track(backend.spreadsheet)
+  const login = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  sessionNames.length = 0
+  const live = call(backend, 'auth.session', {}, { sessionToken: login.data.token })
+  assert.equal(live.ok, true)
+  assert.equal(sessionNames.includes('Users'), true)
+  assert.equal(sessionNames.includes('AuthSessions'), true)
+  assert.equal(sessionNames.includes('RolePermissions'), false)
+  assert.equal(sessionNames.includes('Settings'), false)
+  assert.equal(sessionNames.filter((name) => name === 'Users').length <= 2, true)
+})
+
+test('identity.get reuses the principal snapshot instead of loading identity twice', () => {
+  const { backend, ownerSecret } = ready()
+  const login = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  const names = []
+  const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+  backend.spreadsheet.getSheetByName = (name) => {
+    names.push(name)
+    return original(name)
+  }
+  const loaded = call(backend, 'identity.get', {}, { sessionToken: login.data.token })
+  assert.equal(loaded.ok, true, loaded.error && loaded.error.message)
+  const usersReads = names.filter((name) => name === 'Users').length
+  const settingsReads = names.filter((name) => name === 'Settings').length
+  assert.equal(usersReads <= 2, true, `Users reads ${usersReads}`)
+  assert.equal(settingsReads <= 2, true, `Settings reads ${settingsReads}`)
+  assert.equal(loaded.data.users.some((user) => user.id === 'u-owner'), true)
+})
+
+test('in-process login and identity.get stay bounded', () => {
+  const { backend, ownerSecret } = ready()
+  const loginStart = Date.now()
+  const login = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
+  const loginMs = Date.now() - loginStart
+  const identityStart = Date.now()
+  const identity = call(backend, 'identity.get', {}, { sessionToken: login.data.token })
+  const identityMs = Date.now() - identityStart
+  assert.equal(identity.ok, true, identity.error && identity.error.message)
+  assert.equal(loginMs < 2000, true, `auth.login ${loginMs}ms`)
+  assert.equal(identityMs < 2000, true, `identity.get ${identityMs}ms`)
+})

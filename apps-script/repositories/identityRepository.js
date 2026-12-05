@@ -212,6 +212,19 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     return settings;
   }
 
+  function loadUsers(spreadsheet) {
+    sheetRepository.ensureSheet(spreadsheet, 'Users', USER_HEADERS);
+    var users = readUsers(spreadsheet);
+    return {
+      empty: users.length === 0,
+      users: users,
+      roles: [],
+      departments: [],
+      settings: null,
+      userAuditLogs: []
+    };
+  }
+
   function load(spreadsheet) {
     ensure(spreadsheet);
     var users = readUsers(spreadsheet);
@@ -275,6 +288,7 @@ function createIdentityRepository(sheetRepository, driveStorage) {
   return {
     ensure: ensure,
     load: load,
+    loadUsers: loadUsers,
     readSettingsRow: readSettingsRow,
     writeSettings: writeSettings,
     writeDepartments: writeDepartments,

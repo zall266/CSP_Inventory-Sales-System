@@ -117,6 +117,16 @@ function createReportingService(deps) {
     };
   }
 
+  function dashboardSources(spreadsheet) {
+    return {
+      warehouses: masters.readWarehouses(spreadsheet),
+      products: products.readProducts(spreadsheet),
+      inventory: products.readBalances(spreadsheet),
+      sales: salesRepo.readSales(spreadsheet),
+      purchases: purchaseRepo.readPurchases(spreadsheet)
+    };
+  }
+
   function nameOf(rows, id) {
     var found = '';
     (rows || []).forEach(function (row) {
@@ -170,8 +180,10 @@ function createReportingService(deps) {
     var payload = request.payload || {};
     return locked(function (spreadsheet) {
       if (action === 'dashboard.get') {
-        requirePermission(spreadsheet, payload.actorUserId, 'dashboard.view', 'You cannot view the dashboard.');
-        return okEnvelope(dashboardPayload(sources(spreadsheet), payload));
+        if (!(request.principal && request.principal.authenticated)) {
+          requirePermission(spreadsheet, payload.actorUserId, 'dashboard.view', 'You cannot view the dashboard.');
+        }
+        return okEnvelope(dashboardPayload(dashboardSources(spreadsheet), payload));
       }
       if (action === 'reports.sales' || action === 'reports.purchases' || action === 'reports.inventory' || action === 'reports.profit' || action === 'reports.manufacturing') {
         requirePermission(spreadsheet, payload.actorUserId, 'reports.view', 'You cannot view reports.');

@@ -215,7 +215,8 @@ test('every dispatched action is classified and none are left unmapped', () => {
   assert.ok(ownerOnly.includes('identity.bootstrap'))
   assert.ok(ownerOnly.includes('users.approve'))
   assert.ok(ownerOnly.includes('users.reject'))
-  assert.equal(ownerOnly.length, 8)
+  assert.ok(ownerOnly.includes('auth.revokeUserSessions'))
+  assert.equal(ownerOnly.length, 9)
 })
 
 test('anonymous callers cannot read business data or bootstrap', () => {

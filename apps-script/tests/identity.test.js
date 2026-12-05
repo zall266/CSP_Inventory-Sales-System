@@ -371,6 +371,7 @@ test('frontend identity calls stay on the existing db methods', () => {
     assert.equal(source.includes(`queueIdentityWrite('${action}'`), true)
   }
   assert.equal(source.includes('queueSettingsPatch(patch)'), true)
+  assert.equal(source.includes("postIdentityAction('auth.revokeUserSessions'"), true)
   assert.equal(source.includes('switchUser(currentUserId: string)'), true)
   assert.equal(source.includes('resetDemo()'), true)
 })
