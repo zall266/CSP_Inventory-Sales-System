@@ -427,7 +427,7 @@ test('auth.login and auth.session skip full identity sheet reads', () => {
   assert.equal(sessionNames.filter((name) => name === 'Users').length <= 2, true)
 })
 
-test('identity.get reuses the principal snapshot instead of loading identity twice', () => {
+test('identity.get loads the full identity snapshot after a users-only principal', () => {
   const { backend, ownerSecret } = ready()
   const login = loginOk(backend, 'owner@coolslurppy.my', ownerSecret.plaintext)
   const names = []
@@ -440,9 +440,12 @@ test('identity.get reuses the principal snapshot instead of loading identity twi
   assert.equal(loaded.ok, true, loaded.error && loaded.error.message)
   const usersReads = names.filter((name) => name === 'Users').length
   const settingsReads = names.filter((name) => name === 'Settings').length
-  assert.equal(usersReads <= 2, true, `Users reads ${usersReads}`)
-  assert.equal(settingsReads <= 2, true, `Settings reads ${settingsReads}`)
+  assert.equal(usersReads <= 6, true, `Users reads ${usersReads}`)
+  assert.equal(settingsReads >= 1, true, 'identity.get must still read Settings for the response')
+  assert.equal(settingsReads <= 4, true, `Settings reads ${settingsReads}`)
   assert.equal(loaded.data.users.some((user) => user.id === 'u-owner'), true)
+  assert.equal(loaded.data.settings.businessName, 'Cool Slurppy')
+  assert.equal(loaded.data.identityScope, undefined)
 })
 
 test('in-process login and identity.get stay bounded', () => {

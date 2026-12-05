@@ -97,6 +97,21 @@ function createAuthService(deps) {
     });
   }
 
+  function loadPrincipalSnapshot(spreadsheet, spec) {
+    if (principalSnapshotScope(spec) === 'authorization') {
+      return identityRepo.loadAuthorization(spreadsheet);
+    }
+    return identityRepo.loadUsers(spreadsheet);
+  }
+
+  function authorizationSnapshot(snapshot) {
+    return Boolean(
+      snapshot
+      && (snapshot.identityScope === 'authorization' || snapshot.identityScope === 'identity')
+      && snapshot.roles
+    );
+  }
+
   function resolvePrincipal(request) {
     var token = readEnvelopeSessionToken(request);
     if (!token) {
@@ -116,9 +131,8 @@ function createAuthService(deps) {
       throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
     }
     var action = text(request && request.action);
-    var snapshot = action === 'auth.session' || action === 'auth.logout'
-      ? identityRepo.loadUsers(open())
-      : identityRepo.load(open());
+    var spec = getActionAuthorization(action);
+    var snapshot = loadPrincipalSnapshot(open(), spec);
     var user = findUserById(snapshot, session.userId);
     if (!user || !isLoginEligibleStatus(user.status)) {
       throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
@@ -439,7 +453,7 @@ function createAuthService(deps) {
     if (!principal || !principal.authenticated) {
       throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
     }
-    var snapshot = principal.snapshot && principal.snapshot.roles
+    var snapshot = authorizationSnapshot(principal.snapshot)
       ? principal.snapshot
       : identityRepo.load(open());
     var actor = findUserById(snapshot, principal.userId);

@@ -297,3 +297,11 @@ function principalMay(snapshot, user, spec) {
   }
   return false;
 }
+
+// Session-only actions need an active user. Permission and owner actions need
+// Roles plus RolePermissions. Neither path needs Settings, Departments,
+// UserAuditLogs, or the company logo.
+function principalSnapshotScope(spec) {
+  if (spec && (spec.access === 'permission' || spec.access === 'owner')) return 'authorization';
+  return 'users';
+}

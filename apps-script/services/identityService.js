@@ -773,9 +773,25 @@ function createIdentityService(deps) {
   }
 
   function presentDispatchSnapshot(snapshot, actorUserId) {
-    if (!identityIsInitialized(snapshot)) return snapshot;
+    if (!identityIsInitialized(snapshot)) return clientIdentitySnapshot(snapshot);
     var actor = requireActor(snapshot, actorUserId, 'You cannot view identity.');
     return presentIdentity(snapshot, actor);
+  }
+
+  function clientIdentitySnapshot(snapshot) {
+    if (!snapshot) return snapshot;
+    return {
+      empty: snapshot.empty,
+      users: snapshot.users,
+      roles: snapshot.roles,
+      departments: snapshot.departments,
+      settings: snapshot.settings,
+      userAuditLogs: snapshot.userAuditLogs
+    };
+  }
+
+  function isFullIdentitySnapshot(snapshot) {
+    return Boolean(snapshot && snapshot.identityScope === 'identity' && snapshot.settings);
   }
 
   function updateSettings(spreadsheet, payload, requestId) {
@@ -802,7 +818,9 @@ function createIdentityService(deps) {
     var requestId = request.requestId ? String(request.requestId) : '';
     return locked(function (spreadsheet) {
       if (action === 'identity.get') {
-        var identitySnapshot = request.principal && request.principal.snapshot
+        // Session-only principals are Users-only. The response still needs the
+        // full identity snapshot, including settings and the company logo.
+        var identitySnapshot = isFullIdentitySnapshot(request.principal && request.principal.snapshot)
           ? request.principal.snapshot
           : load(spreadsheet);
         return okEnvelope(presentDispatchSnapshot(identitySnapshot, payload.actorUserId));
