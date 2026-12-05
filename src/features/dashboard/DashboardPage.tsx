@@ -29,7 +29,7 @@ import { currentUser } from '@/features/manufacturing/sessionPlan'
 import { isCompanyWarehouseId } from '@/features/agent/agentModel'
 import { hasPermission } from '@/features/settings/permissions'
 import { ReportingFallback } from '@/store/ReportingFallback'
-import { isReportingFallback, pickReportingNumber, reportingSurface } from '@/store/reportingOverlay'
+import { pickReportingNumber, reportingSurface } from '@/store/reportingOverlay'
 import { reportingRangePayload, useReportingQuery } from '@/store/reportingSync'
 import { formatDate, formatMoney, formatQty, greeting, round2, startOfDay } from '@/utils/format'
 
@@ -131,7 +131,8 @@ export function DashboardPage() {
       deniedSubtitle="You do not have permission to view the dashboard."
     />
   )
-  if (isReportingFallback(surface)) return fallback
+  if (surface === 'denied' || surface === 'error') return fallback
+  const kpisLoading = surface === 'loading'
   const useLocal = surface === 'demo'
   const invoiceCount = useLocal ? (overlay?.salesCount ?? sales.length) : (overlay?.salesCount ?? 0)
   const lowCount = useLocal ? (overlay?.lowStockCount ?? low.length) : (overlay?.lowStockCount ?? 0)
@@ -196,7 +197,7 @@ export function DashboardPage() {
     <div>
       <PageHeader
         title={`${greeting()}, ${currentUser(state).name}`}
-        subtitle="Here's what's happening with your business today."
+        subtitle={kpisLoading ? 'Loading from the server.' : "Here's what's happening with your business today."}
         actions={
           <Segmented
             value={state.ui.datePreset}
@@ -231,16 +232,16 @@ export function DashboardPage() {
       )}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Total sales" value={formatMoney(totalSales, { compact: true })} hint={`${invoiceCount} invoices`} />
-        <KpiCard label="Gross profit" value={formatMoney(grossProfit, { compact: true })} tone="success" hint="Sales minus COGS" />
-        <KpiCard label="Inventory value" value={formatMoney(invValue, { compact: true })} hint={warehouse === 'all' ? 'All warehouses' : warehouseName(warehouse)} />
-        <KpiCard label="Receivables" value={formatMoney(receivables, { compact: true })} tone={receivables > 0 ? 'warning' : 'default'} />
+        <KpiCard label="Total sales" value={kpisLoading ? '—' : formatMoney(totalSales, { compact: true })} hint={`${invoiceCount} invoices`} />
+        <KpiCard label="Gross profit" value={kpisLoading ? '—' : formatMoney(grossProfit, { compact: true })} tone="success" hint="Sales minus COGS" />
+        <KpiCard label="Inventory value" value={kpisLoading ? '—' : formatMoney(invValue, { compact: true })} hint={warehouse === 'all' ? 'All warehouses' : warehouseName(warehouse)} />
+        <KpiCard label="Receivables" value={kpisLoading ? '—' : formatMoney(receivables, { compact: true })} tone={!kpisLoading && receivables > 0 ? 'warning' : 'default'} />
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Total purchases" value={formatMoney(totalPurchases, { compact: true })} />
-        <KpiCard label="Payables" value={formatMoney(payables, { compact: true })} />
-        <KpiCard label="Low stock" value={`${lowCount} items`} tone="warning" />
-        <KpiCard label="Out of stock" value={`${outCount} items`} tone="danger" />
+        <KpiCard label="Total purchases" value={kpisLoading ? '—' : formatMoney(totalPurchases, { compact: true })} />
+        <KpiCard label="Payables" value={kpisLoading ? '—' : formatMoney(payables, { compact: true })} />
+        <KpiCard label="Low stock" value={kpisLoading ? '—' : `${lowCount} items`} tone="warning" />
+        <KpiCard label="Out of stock" value={kpisLoading ? '—' : `${outCount} items`} tone="danger" />
       </div>
 
       <div className="mt-6 grid gap-4 xl:grid-cols-3">

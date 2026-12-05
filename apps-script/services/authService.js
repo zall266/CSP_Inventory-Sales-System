@@ -9,6 +9,7 @@ var AUTH_ACTIONS = {
   'auth.login': true,
   'auth.logout': true,
   'auth.session': true,
+  'auth.revokeUserSessions': true,
   'auth.register': true,
   'auth.forgotPassword': true,
   'auth.resetPassword': true
@@ -114,7 +115,10 @@ function createAuthService(deps) {
     if (!session || !session.userId) {
       throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
     }
-    var snapshot = identityRepo.load(open());
+    var action = text(request && request.action);
+    var snapshot = action === 'auth.session' || action === 'auth.logout'
+      ? identityRepo.loadUsers(open())
+      : identityRepo.load(open());
     var user = findUserById(snapshot, session.userId);
     if (!user || !isLoginEligibleStatus(user.status)) {
       throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
@@ -139,7 +143,7 @@ function createAuthService(deps) {
       var password = payload.password === undefined || payload.password === null ? '' : String(payload.password);
       var spreadsheet = open();
       authStore.ensureSheets();
-      var snapshot = identityRepo.load(spreadsheet);
+      var snapshot = identityRepo.loadUsers(spreadsheet);
       if (!email || !password) {
         if (email) authStore.recordLoginFailure(email);
         loginFailed(spreadsheet, requestId, '');
@@ -165,7 +169,10 @@ function createAuthService(deps) {
         loginFailed(spreadsheet, requestId, user.id);
       }
       authStore.clearLoginFailures(email);
-      var issued = authStore.issueSession({ userId: user.id });
+      var issued = authStore.issueSession({
+        userId: user.id,
+        rememberMe: payload.rememberMe === true || payload.rememberMe === 'true'
+      });
       recordEvent(spreadsheet, 'login_ok', user.id, user.id, requestId);
       return okEnvelope({
         token: issued.token,
@@ -426,11 +433,34 @@ function createAuthService(deps) {
     });
   }
 
+  function revokeUserSessions(request, principal) {
+    var requestId = request && request.requestId ? String(request.requestId) : '';
+    var payload = request && request.payload ? request.payload : {};
+    if (!principal || !principal.authenticated) {
+      throw appError('UNAUTHORIZED', AUTH_GENERIC_SESSION_MESSAGE);
+    }
+    var snapshot = principal.snapshot && principal.snapshot.roles
+      ? principal.snapshot
+      : identityRepo.load(open());
+    var actor = findUserById(snapshot, principal.userId);
+    if (!actor || !isOwnerUser(snapshot, actor)) {
+      throw appError('FORBIDDEN', 'Only the Owner can revoke user sessions.');
+    }
+    var targetId = text(payload.userId).trim();
+    if (!targetId) throw appError('VALIDATION_ERROR', 'User is not valid.');
+    var target = findUserById(snapshot, targetId);
+    if (!target) throw appError('NOT_FOUND', 'User was not found.');
+    authStore.revokeUserSessions(target.id, 'owner_revoked');
+    recordEvent(open(), 'sessions_revoked', principal.userId, target.id, requestId);
+    return okEnvelope({ revoked: true, userId: target.id }, { requestId: requestId });
+  }
+
   function dispatch(request, principal) {
     var action = request.action;
     if (action === 'auth.login') return login(request);
     if (action === 'auth.logout') return logout(request, principal);
     if (action === 'auth.session') return session(request, principal);
+    if (action === 'auth.revokeUserSessions') return revokeUserSessions(request, principal);
     if (action === 'auth.register') return register(request);
     if (action === 'auth.forgotPassword') return forgotPassword(request);
     if (action === 'auth.resetPassword') return resetPassword(request);

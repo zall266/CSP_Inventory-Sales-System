@@ -24,7 +24,12 @@ type PendingWrite = {
 let options: SyncOptions | null = null
 let epoch = 0
 let ready = false
+let hydratedOk = false
 const pending: PendingWrite[] = []
+
+export function mastersHydrated() {
+  return hydratedOk
+}
 
 function sliceFrom(data: { warehouses?: Warehouse[]; categories?: Category[] } | null): MasterSlice | null {
   if (!data || !Array.isArray(data.warehouses) || !Array.isArray(data.categories)) return null
@@ -35,6 +40,7 @@ export function startMasterHydration(next: SyncOptions) {
   if (!identityApiUrl()) return
   options = next
   const seen = epoch
+  hydratedOk = false
   void enqueueHydrate(async () => {
     try {
       const loaded = await hydrateRead(postIdentityAction, 'masters.get', {})
@@ -54,10 +60,16 @@ export function startMasterHydration(next: SyncOptions) {
         })
         if (epoch !== seen) return
         const slice = sliceFrom((boot.ok ? boot.data : data) as { warehouses?: Warehouse[]; categories?: Category[] } | null)
-        if (slice) options?.apply(slice)
+        if (slice) {
+          options?.apply(slice)
+          hydratedOk = true
+        }
       } else {
         const slice = sliceFrom(data)
-        if (slice) options?.apply(slice)
+        if (slice) {
+          options?.apply(slice)
+          hydratedOk = true
+        }
       }
     } catch {
       reportLoadError(next, 'Could not load warehouses and categories from the server.')

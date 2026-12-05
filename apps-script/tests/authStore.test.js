@@ -1125,4 +1125,79 @@ test('audit event reasons that look like secrets or pepper are redacted', () => 
   assert.equal(events[1].reason, 'redacted')
 })
 
+test('Remember Me issues 180-day absolute and 30-day idle sessions', () => {
+  let current = Date.parse('2026-01-01T00:00:00.000Z')
+  const app = backend({ now: () => new Date(current) })
+  app.store.issueCredential({ userId: 'user-1', username: 'staff@example.com', createdBy: 'owner-1' })
+  const session = app.store.issueSession({ userId: 'user-1', rememberMe: true })
+  const issued = app.repo.readSessions(app.spreadsheet)[0]
+  assert.equal(Date.parse(issued.expiresAt) - current, app.context.AUTH_SESSION_REMEMBER_ABSOLUTE_MS)
+  assert.equal(Date.parse(issued.idleExpiresAt) - current, app.context.AUTH_SESSION_REMEMBER_IDLE_MS)
+  assert.equal(app.context.AUTH_SESSION_REMEMBER_ABSOLUTE_MS, 180 * 24 * 60 * 60 * 1000)
+  assert.equal(app.context.AUTH_SESSION_REMEMBER_IDLE_MS, 30 * 24 * 60 * 60 * 1000)
+  assert.equal(Boolean(app.store.validateSession(session.token)), true)
+})
+
+test('Remember Me slides idle expiry, skips short-interval writes, and never exceeds 180 days', () => {
+  let current = Date.parse('2026-01-01T00:00:00.000Z')
+  const app = backend({ now: () => new Date(current) })
+  app.store.issueCredential({ userId: 'user-1', username: 'staff@example.com', createdBy: 'owner-1' })
+  const session = app.store.issueSession({ userId: 'user-1', rememberMe: true })
+  const originalExpiry = session.record.expiresAt
+  const originalSeen = session.record.lastSeenAt
+
+  current += 60 * 60 * 1000
+  const skipped = app.store.validateSession(session.token)
+  assert.equal(Boolean(skipped), true)
+  assert.equal(skipped.lastSeenAt, originalSeen)
+  assert.equal(skipped.idleExpiresAt, session.record.idleExpiresAt)
+  assert.equal(skipped.expiresAt, originalExpiry)
+
+  current += app.context.AUTH_SESSION_TOUCH_REMEMBER_MS
+  const touched = app.store.validateSession(session.token)
+  assert.equal(touched.lastSeenAt, new Date(current).toISOString())
+  assert.equal(touched.expiresAt, originalExpiry)
+  assert.equal(Date.parse(touched.idleExpiresAt) - current, app.context.AUTH_SESSION_REMEMBER_IDLE_MS)
+
+  for (let i = 0; i < 6; i += 1) {
+    current += 29 * 24 * 60 * 60 * 1000
+    const live = app.store.validateSession(session.token)
+    assert.equal(Boolean(live), true, `remember session should stay valid on day ${29 * (i + 1)}`)
+    assert.equal(live.expiresAt, originalExpiry)
+    assert.equal(Date.parse(live.idleExpiresAt) <= Date.parse(originalExpiry), true)
+  }
+
+  current = Date.parse(originalExpiry)
+  assert.equal(app.store.validateSession(session.token), null)
+})
+
+test('standard sessions still expire after 2h idle and 12h absolute', () => {
+  let current = Date.parse('2026-03-01T00:00:00.000Z')
+  const app = backend({ now: () => new Date(current) })
+  app.store.issueCredential({ userId: 'user-1', username: 'staff@example.com', createdBy: 'owner-1' })
+  const session = app.store.issueSession({ userId: 'user-1' })
+  assert.equal(Date.parse(session.record.expiresAt) - current, app.context.AUTH_SESSION_ABSOLUTE_MS)
+  assert.equal(Date.parse(session.record.idleExpiresAt) - current, app.context.AUTH_SESSION_IDLE_MS)
+
+  current += 4 * 60 * 1000
+  const skipped = app.store.validateSession(session.token)
+  assert.equal(skipped.lastSeenAt, session.record.lastSeenAt)
+
+  current += app.context.AUTH_SESSION_IDLE_MS
+  assert.equal(app.store.validateSession(session.token), null)
+})
+
+test('validateSession still takes the script lock when skipping a Remember Me touch write', () => {
+  let current = Date.parse('2026-04-01T00:00:00.000Z')
+  const app = backend({ now: () => new Date(current) })
+  app.store.issueCredential({ userId: 'user-1', username: 'staff@example.com', createdBy: 'owner-1' })
+  const session = app.store.issueSession({ userId: 'user-1', rememberMe: true })
+  current += 60 * 1000
+  const live = app.store.validateSession(session.token)
+  assert.equal(live.lastSeenAt, session.record.lastSeenAt)
+  assert.equal(app.locks.filter((item) => item === 'acquired').length >= 2, true)
+  const blocked = backend({ lockFails: true, spreadsheet: app.spreadsheet, now: () => new Date(current) })
+  assert.throws(() => blocked.store.validateSession(session.token), (error) => error.code === 'CONFLICT')
+})
+
 

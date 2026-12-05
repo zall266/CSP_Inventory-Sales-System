@@ -10,13 +10,14 @@ import {
   validateLoginInput,
 } from '@/auth/loginForm'
 import { isAuthRequired, loginWithPassword, useAuthSession } from '@/auth/useAuthSession'
-import { Button, Field, Input } from '@/components/ui'
+import { Button, Checkbox, Field, Input } from '@/components/ui'
 
 export function LoginPage() {
   const auth = useAuthSession()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [rememberMe, setRememberMe] = useState(false)
   const [error, setError] = useState('')
 
   const notice = useMemo(() => {
@@ -45,7 +46,7 @@ export function LoginPage() {
       return
     }
     setError('')
-    const result = await loginWithPassword(email, password)
+    const result = await loginWithPassword(email, password, { rememberMe })
     if (!result.ok) {
       setError(result.message || AUTH_GENERIC_LOGIN_MESSAGE)
     }
@@ -128,6 +129,13 @@ export function LoginPage() {
                 </button>
               </div>
             </Field>
+            <div data-login-remember>
+              <Checkbox
+                checked={rememberMe}
+                onChange={setRememberMe}
+                label="Remember me for 180 days"
+              />
+            </div>
             <Button type="submit" className="w-full" disabled={busy} data-login-submit>
               {busy ? <LoaderCircle size={16} className="animate-spin" /> : null}
               {busy ? 'Signing in…' : 'Sign in'}

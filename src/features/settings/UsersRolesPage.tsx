@@ -118,6 +118,7 @@ export function UsersSettingsPage() {
   const [userError, setUserError] = useState('')
   const [roleError, setRoleError] = useState('')
   const [deactivateUser, setDeactivateUser] = useState<User | null>(null)
+  const [revokeUser, setRevokeUser] = useState<User | null>(null)
   const [approveUser, setApproveUser] = useState<User | null>(null)
   const [approveForm, setApproveForm] = useState({ roleId: '', departmentId: '' })
   const [approveError, setApproveError] = useState('')
@@ -566,6 +567,9 @@ export function UsersSettingsPage() {
               <PermissionList permissions={effectivePermissions(state, selectedUser)} enabledOnly />
             </div>
             <div className="flex justify-end gap-2 pt-3">
+              {isOwnerUser(state, actor) && selectedUser.id !== actor.id && (
+                <Button variant="secondary" onClick={() => setRevokeUser(selectedUser)}>Revoke sessions</Button>
+              )}
               {selectedUser.status === 'active' && canDeactivateUser(state, actor, selectedUser) && (
                 <Button variant="danger" onClick={() => setDeactivateUser(selectedUser)}>Deactivate</Button>
               )}
@@ -651,6 +655,20 @@ export function UsersSettingsPage() {
           </div>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(revokeUser)}
+        title="Revoke this user's sessions?"
+        message={revokeUser ? `${revokeUser.name} will need to sign in again on every device.` : ''}
+        confirmLabel="Revoke sessions"
+        tone="danger"
+        onClose={() => setRevokeUser(null)}
+        onConfirm={() => {
+          if (!revokeUser) return
+          const ok = api.revokeUserSessions(revokeUser.id)
+          if (ok) setRevokeUser(null)
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(deactivateUser)}

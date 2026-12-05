@@ -167,7 +167,7 @@ function clearLocalSession(notice: AuthNotice | null) {
   })
 }
 
-export async function loginWithPassword(email: string, password: string) {
+export async function loginWithPassword(email: string, password: string, options?: { rememberMe?: boolean }) {
   const validation = validateLoginInput(email, password)
   if (validation) {
     return { ok: false as const, message: validation }
@@ -179,6 +179,7 @@ export async function loginWithPassword(email: string, password: string) {
     return { ok: false as const, message: 'The server is not configured.' }
   }
 
+  const rememberMe = Boolean(options?.rememberMe)
   loginInFlight = true
   setSnapshot({ busy: true, notice: null })
   setAuthNotice(null)
@@ -186,13 +187,14 @@ export async function loginWithPassword(email: string, password: string) {
     const result = await postFn('auth.login', {
       email: email.trim().toLowerCase(),
       password,
+      rememberMe,
     })
     const data = result.ok ? readLoginData(result.data) : null
     if (!data) {
       setSnapshot({ busy: false, status: 'unauthenticated', user: null })
       return { ok: false as const, message: AUTH_GENERIC_LOGIN_MESSAGE }
     }
-    setSessionToken(data.token)
+    setSessionToken(data.token, { persist: rememberMe })
     publishUser(data.user)
     setSnapshot({
       status: 'authenticated',

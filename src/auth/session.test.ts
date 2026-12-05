@@ -17,8 +17,10 @@ import {
 } from './session.ts'
 import {
   clearSessionToken,
+  configurePersistentTokenStorage,
   configureTokenStorage,
   getSessionToken,
+  persistentSessionStorageKey,
   resetTokenStoreForTests,
   sessionTokenStorageKey,
   setSessionToken,
@@ -332,5 +334,102 @@ test('retry does not create duplicate session requests while one is in flight', 
 test('token helpers never write localStorage keys', () => {
   assert.equal(sessionTokenStorageKey().includes('localStorage'), false)
   assert.equal(sessionTokenStorageKey(), 'csp.auth.sessionToken')
+  assert.equal(persistentSessionStorageKey(), 'csp.auth.persistentSession')
   clearSessionToken()
+})
+
+test('Remember Me persists only the opaque token and survives a sessionStorage restart', async () => {
+  const live = memoryStorage()
+  const persist = memoryStorage()
+  resetTokenStoreForTests()
+  resetAuthSessionForTests()
+  configureTokenStorage(live)
+  configurePersistentTokenStorage(persist)
+  configureAuthSession({
+    apiUrl: () => 'https://script.example/exec',
+    post: async (action, payload) => {
+      if (action === 'auth.login') {
+        assert.equal(payload.rememberMe, true)
+        assert.equal(Object.prototype.hasOwnProperty.call(payload, 'password'), true)
+        return loginOk()
+      }
+      if (action === 'auth.session') {
+        return { ok: true, data: { sessionId: 'sess-1', user: owner } }
+      }
+      return { ok: false, error: { code: 'UNAUTHORIZED', message: AUTH_GENERIC_SESSION_MESSAGE } }
+    },
+  })
+  try {
+    const result = await loginWithPassword('owner@coolslurppy.my', 'ab'.repeat(32), { rememberMe: true })
+    assert.equal(result.ok, true)
+    assert.equal(live.getItem(sessionTokenStorageKey()), 'tok-live-owner')
+    assert.equal(persist.getItem(persistentSessionStorageKey()), 'tok-live-owner')
+    assert.equal(JSON.stringify(persist.dump()).includes('ab'.repeat(32)), false)
+    assert.equal(JSON.stringify(live.dump()).includes('password'), false)
+
+    live.removeItem(sessionTokenStorageKey())
+    assert.equal(getSessionToken(), 'tok-live-owner')
+    assert.equal(live.getItem(sessionTokenStorageKey()), 'tok-live-owner')
+
+    const restored = await restoreSession()
+    assert.equal(restored.status, 'authenticated')
+    assert.equal(restored.user?.id, 'u-owner')
+  } finally {
+    resetAuthSessionForTests()
+    resetTokenStoreForTests()
+  }
+})
+
+test('standard login does not persist the session token', async () => {
+  const live = memoryStorage()
+  const persist = memoryStorage()
+  resetTokenStoreForTests()
+  resetAuthSessionForTests()
+  configureTokenStorage(live)
+  configurePersistentTokenStorage(persist)
+  configureAuthSession({
+    apiUrl: () => 'https://script.example/exec',
+    post: async () => loginOk(),
+  })
+  try {
+    await loginWithPassword('owner@coolslurppy.my', 'ab'.repeat(32))
+    assert.equal(live.getItem(sessionTokenStorageKey()), 'tok-live-owner')
+    assert.equal(persist.getItem(persistentSessionStorageKey()), null)
+  } finally {
+    resetAuthSessionForTests()
+    resetTokenStoreForTests()
+  }
+})
+
+test('logout and unauthorized clear both live and persisted tokens', async () => {
+  const live = memoryStorage()
+  const persist = memoryStorage()
+  resetTokenStoreForTests()
+  resetAuthSessionForTests()
+  configureTokenStorage(live)
+  configurePersistentTokenStorage(persist)
+  configureAuthSession({
+    apiUrl: () => 'https://script.example/exec',
+    post: async (action) => {
+      if (action === 'auth.login') return loginOk()
+      if (action === 'auth.logout') return { ok: true, data: { revoked: true } }
+      return { ok: false, error: { code: 'UNAUTHORIZED', message: AUTH_GENERIC_SESSION_MESSAGE } }
+    },
+  })
+  try {
+    await loginWithPassword('owner@coolslurppy.my', 'ab'.repeat(32), { rememberMe: true })
+    assert.equal(persist.getItem(persistentSessionStorageKey()), 'tok-live-owner')
+    await logoutCurrentSession()
+    assert.equal(live.getItem(sessionTokenStorageKey()), null)
+    assert.equal(persist.getItem(persistentSessionStorageKey()), null)
+
+    await loginWithPassword('owner@coolslurppy.my', 'ab'.repeat(32), { rememberMe: true })
+    assert.equal(persist.getItem(persistentSessionStorageKey()), 'tok-live-owner')
+    handleUnauthorizedAction('identity.get')
+    assert.equal(getSessionToken(), '')
+    assert.equal(persist.getItem(persistentSessionStorageKey()), null)
+  } finally {
+    resetAuthSessionForTests()
+    resetTokenStoreForTests()
+  }
 })
