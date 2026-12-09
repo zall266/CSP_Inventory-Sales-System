@@ -11,6 +11,8 @@ import {
   isPermissionDeniedLoad,
   reportLoadError,
   resetHydrateQueue,
+  trackDashboardGet,
+  waitForInFlightDashboardGet,
   withConflictRetry,
 } from './hydrateQueue.ts'
 
@@ -146,6 +148,60 @@ test('background hydration starts products after masters and before parties', ()
   assert.equal(fullFn.includes("phase: 'paint'"), false)
   assert.equal(fullFn.includes('enqueueHydrate'), true)
   assert.equal(fullFn.includes('onSettled'), false)
+  assert.equal(fullFn.includes('waitForInFlightDashboardGet'), true)
+  assert.equal(fullFn.indexOf('waitForInFlightDashboardGet') < fullFn.indexOf('loadIdentitySlice()'), true)
+  const reportingSync = fs.readFileSync(path.join(root, 'src/store/reportingSync.ts'), 'utf8')
+  const dashboardPage = fs.readFileSync(path.join(root, 'src/features/dashboard/DashboardPage.tsx'), 'utf8')
+  assert.equal(dashboardPage.includes("useReportingQuery<DashboardOverlay>('dashboard.get'"), true)
+  assert.equal(reportingSync.includes("postIdentityAction(action, body)"), true)
+  assert.equal(reportingSync.includes("action === 'dashboard.get'"), true)
+  assert.equal(reportingSync.includes('trackDashboardGet'), true)
+  assert.equal(reportingSync.includes('enqueueHydrate'), false)
+})
+
+test('full identity hydration waits for an in-flight dashboard.get before identity.get', async () => {
+  resetHydrateQueue()
+  let dashboardDone = false
+  let identityStarted = false
+  let resolveDashboard: () => void = () => undefined
+  const dashboard = new Promise<void>((resolve) => {
+    resolveDashboard = resolve
+  })
+  trackDashboardGet(dashboard)
+
+  const order: string[] = []
+  let waitingOnDashboard = false
+  const product = enqueueHydrate(async () => {
+    order.push('product')
+  })
+  const identity = enqueueHydrate(async () => {
+    waitingOnDashboard = true
+    await waitForInFlightDashboardGet()
+    identityStarted = true
+    order.push('identity-full')
+    assert.equal(dashboardDone, true)
+  })
+
+  await product
+  while (!waitingOnDashboard) await Promise.resolve()
+  assert.equal(identityStarted, false)
+  assert.deepEqual(order, ['product'])
+
+  dashboardDone = true
+  resolveDashboard()
+  await identity
+  assert.equal(identityStarted, true)
+  assert.deepEqual(order, ['product', 'identity-full'])
+})
+
+test('full identity hydration does not wait when dashboard.get is not in flight', async () => {
+  resetHydrateQueue()
+  const order: string[] = []
+  await enqueueHydrate(async () => {
+    await waitForInFlightDashboardGet()
+    order.push('identity-full')
+  })
+  assert.deepEqual(order, ['identity-full'])
 })
 
 test('bootstrap paths require a successful get before writing seed data', () => {

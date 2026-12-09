@@ -10,9 +10,22 @@ type LoadErrorHandlers = {
 }
 
 let tail: Promise<void> = Promise.resolve()
+let dashboardGetInFlight: Promise<void> = Promise.resolve()
 
 export function resetHydrateQueue() {
   tail = Promise.resolve()
+  dashboardGetInFlight = Promise.resolve()
+}
+
+export function trackDashboardGet(request: Promise<unknown>) {
+  dashboardGetInFlight = Promise.all([dashboardGetInFlight, request]).then(
+    () => undefined,
+    () => undefined,
+  )
+}
+
+export function waitForInFlightDashboardGet() {
+  return dashboardGetInFlight
 }
 
 export function enqueueHydrate<T>(task: () => Promise<T>): Promise<T> {

@@ -1,6 +1,6 @@
 import { identityApiUrl, postIdentityAction, type IdentitySlice } from '@/api/identityApi'
 import { createSeedData } from '@/data/seed'
-import { canBootstrapFromRead, enqueueHydrate, hydrateRead, reportLoadError } from '@/store/hydrateQueue'
+import { canBootstrapFromRead, enqueueHydrate, hydrateRead, reportLoadError, waitForInFlightDashboardGet } from '@/store/hydrateQueue'
 import type { Settings } from '@/types'
 
 type SyncOptions = {
@@ -94,6 +94,7 @@ export function startIdentityFullHydration() {
   const seen = epoch
   void enqueueHydrate(async () => {
     try {
+      await waitForInFlightDashboardGet()
       const loaded = await loadIdentitySlice()
       if (epoch !== seen) return
       if (!canBootstrapFromRead(loaded)) {
