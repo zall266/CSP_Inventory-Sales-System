@@ -12,7 +12,7 @@ import {
   shouldPersistBusinessCache,
   workspaceGeneration,
 } from '@/store/workspaceIsolation'
-import { queueIdentityWrite, queueSettingsPatch, startIdentityHydration } from '@/store/identitySync'
+import { queueIdentityWrite, queueSettingsPatch, startIdentityFullHydration, startIdentityHydration } from '@/store/identitySync'
 import { queueMasterWrite, startMasterHydration } from '@/store/masterSync'
 import { queueProductWrite, startProductHydration } from '@/store/productSync'
 import { queuePartyWrite, startPartyHydration } from '@/store/partySync'
@@ -10490,6 +10490,8 @@ startProductHydration({
     if (action === 'products.create') refreshInventory()
   },
 })
+
+startIdentityFullHydration()
 
 startInventoryHydration({
   apply(slice) {

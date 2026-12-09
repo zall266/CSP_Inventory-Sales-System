@@ -244,6 +244,59 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     };
   }
 
+  // AuthGate first paint: Users + Roles + RolePermissions only. No Drive logo,
+  // Settings, Departments, or UserAuditLogs. Caller still filters to the session user.
+  function loadPaint(spreadsheet) {
+    sheetRepository.ensureSheet(spreadsheet, 'Users', USER_HEADERS);
+    sheetRepository.ensureSheet(spreadsheet, 'Roles', ROLE_HEADERS);
+    sheetRepository.ensureSheet(spreadsheet, 'RolePermissions', ROLE_PERMISSION_HEADERS);
+    var users = readUsers(spreadsheet);
+    if (!users.length) {
+      return {
+        identityScope: 'paint',
+        empty: true,
+        users: [],
+        roles: [],
+        departments: [],
+        settings: null,
+        userAuditLogs: []
+      };
+    }
+    return {
+      identityScope: 'paint',
+      empty: false,
+      users: users,
+      roles: readRoles(spreadsheet),
+      departments: [],
+      settings: {
+        businessName: '',
+        legalName: '',
+        logoUrl: '',
+        phone: '',
+        email: '',
+        address: '',
+        website: '',
+        registrationNo: '',
+        bankName: '',
+        bankAccount: '',
+        paymentTerms: '',
+        documentTerms: '',
+        currency: 'MYR',
+        defaultWarehouseId: '',
+        allowNegativeStock: false,
+        costingMethod: 'average',
+        batchTracking: false,
+        expiryTracking: false,
+        defaultCustomerId: '',
+        allowDiscount: false,
+        allowReturns: false,
+        enabledPaymentMethods: [],
+        roleMatrix: readMatrix(spreadsheet)
+      },
+      userAuditLogs: []
+    };
+  }
+
   function load(spreadsheet) {
     ensure(spreadsheet);
     var users = readUsers(spreadsheet);
@@ -310,6 +363,7 @@ function createIdentityRepository(sheetRepository, driveStorage) {
     load: load,
     loadUsers: loadUsers,
     loadAuthorization: loadAuthorization,
+    loadPaint: loadPaint,
     readSettingsRow: readSettingsRow,
     writeSettings: writeSettings,
     writeDepartments: writeDepartments,

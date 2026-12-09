@@ -93,10 +93,11 @@ test('background hydration starts products after masters and before parties', ()
   assert.equal(end > start, true)
   const fn = db.slice(start, end)
   const calls = [...fn.matchAll(/start([A-Za-z]+)Hydration\(/g)].map((match) => match[1])
-  assert.deepEqual(calls.slice(0, 4), ['Master', 'Product', 'Inventory', 'Party'])
+  assert.deepEqual(calls.slice(0, 5), ['Master', 'Product', 'IdentityFull', 'Inventory', 'Party'])
   assert.deepEqual(calls, [
     'Master',
     'Product',
+    'IdentityFull',
     'Inventory',
     'Party',
     'Receiving',
@@ -121,8 +122,30 @@ test('background hydration starts products after masters and before parties', ()
   assert.equal(fn.includes('startPartyHydration'), true)
   const productAt = calls.indexOf('Product')
   const partyAt = calls.indexOf('Party')
+  const fullIdentityAt = calls.indexOf('IdentityFull')
   assert.equal(productAt > calls.indexOf('Master'), true)
   assert.equal(productAt < partyAt, true)
+  assert.equal(fullIdentityAt > productAt, true)
+  assert.equal(fullIdentityAt < partyAt, true)
+  const identitySync = fs.readFileSync(path.join(root, 'src/store/identitySync.ts'), 'utf8')
+  assert.equal(identitySync.includes("phase === 'paint' ? { phase: 'paint' } : {}"), true)
+  assert.equal(identitySync.includes('export function startIdentityFullHydration'), true)
+  const paintFn = identitySync.slice(
+    identitySync.indexOf('export function startIdentityHydration'),
+    identitySync.indexOf('export function startIdentityFullHydration'),
+  )
+  const fullFn = identitySync.slice(
+    identitySync.indexOf('export function startIdentityFullHydration'),
+    identitySync.indexOf('export function queueIdentityWrite'),
+  )
+  assert.equal(paintFn.includes("loadIdentitySlice('paint')"), true)
+  assert.equal(paintFn.includes("loadIdentitySlice()"), false)
+  assert.equal(paintFn.includes('enqueueHydrate'), true)
+  assert.equal(paintFn.includes('onSettled'), true)
+  assert.equal(fullFn.includes("loadIdentitySlice()"), true)
+  assert.equal(fullFn.includes("phase: 'paint'"), false)
+  assert.equal(fullFn.includes('enqueueHydrate'), true)
+  assert.equal(fullFn.includes('onSettled'), false)
 })
 
 test('bootstrap paths require a successful get before writing seed data', () => {
