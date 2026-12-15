@@ -38,7 +38,7 @@ export type ShortProductionReason =
 export type PickingKind = 'raw' | 'balance'
 export type WastageKind = 'material' | 'process_loss' | 'damaged_fg' | 'yield_variance'
 export type UserRole = 'owner' | 'admin' | 'manager' | 'staff' | 'cashier' | 'warehouse'
-export type UserStatus = 'active' | 'inactive'
+export type UserStatus = 'active' | 'inactive' | 'pending' | 'rejected' | 'suspended'
 export type ExpenseCategory =
   | 'Rent'
   | 'Utilities'
@@ -132,6 +132,7 @@ export type Product = {
   trackExpiry: boolean
   status: ProductStatus
   accent: string
+  imageFileId?: string
   /** Direct sales consumption. Empty means the sold SKU is stocked out itself. */
   salesComponents?: SalesComponent[]
 }
@@ -1200,6 +1201,9 @@ export type User = {
 export type UserAuditAction =
   | 'user_created'
   | 'user_updated'
+  | 'user_registered'
+  | 'user_approved'
+  | 'user_rejected'
   | 'role_changed'
   | 'department_changed'
   | 'user_deactivated'
@@ -1273,6 +1277,7 @@ export type PermissionKey =
   | 'inventory.transfer'
   | 'inventory.count'
   | 'inventory.usage'
+  | 'products.edit'
   | 'warehouse_map.view'
   | 'warehouse_map.putaway'
   | 'warehouse_map.move'

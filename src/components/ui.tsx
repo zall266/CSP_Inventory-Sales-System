@@ -213,6 +213,7 @@ export function StatusBadge({ status }: { status: string }) {
     consumed: { label: 'Consumed', tone: 'slate' },
     sent: { label: 'Sent', tone: 'sky' },
     rejected: { label: 'Rejected', tone: 'rose' },
+    suspended: { label: 'Suspended', tone: 'rose' },
     expired: { label: 'Expired', tone: 'amber' },
     issued: { label: 'Issued', tone: 'indigo' },
     delivered: { label: 'Delivered', tone: 'emerald' },

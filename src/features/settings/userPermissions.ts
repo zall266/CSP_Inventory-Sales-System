@@ -22,6 +22,10 @@ export function canCreateUser(state: AppState, user = actorUser(state)) {
   return hasPermission(state, 'users.create', user)
 }
 
+export function canApproveRegistrations(state: AppState, user = actorUser(state)) {
+  return isOwnerUser(state, user)
+}
+
 export function canEditUserRecord(state: AppState, user = actorUser(state)) {
   return hasPermission(state, 'users.edit', user)
 }
