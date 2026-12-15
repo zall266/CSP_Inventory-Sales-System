@@ -1278,6 +1278,7 @@ export type PermissionKey =
   | 'inventory.count'
   | 'inventory.usage'
   | 'products.edit'
+  | 'products.deactivate'
   | 'warehouse_map.view'
   | 'warehouse_map.putaway'
   | 'warehouse_map.move'
@@ -1372,7 +1373,7 @@ export type Toast = {
 }
 
 export type DrawerState =
-  | { type: 'product'; id: string }
+  | { type: 'product'; id: string; mode?: 'view' | 'edit' }
   | { type: 'sale'; id: string }
   | { type: 'purchase'; id: string }
   | { type: 'receiving'; id: string }

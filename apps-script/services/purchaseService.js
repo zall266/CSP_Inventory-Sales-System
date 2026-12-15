@@ -236,6 +236,22 @@ function createPurchaseService(deps) {
     return found;
   }
 
+  function receivingProductIds(receiving) {
+    var ids = {};
+    if (!receiving || !Array.isArray(receiving.items)) return ids;
+    receiving.items.forEach(function (item) {
+      ids[text(item.productId).trim()] = true;
+    });
+    return ids;
+  }
+
+  function requirePurchasableProduct(spreadsheet, productId, allowedInactiveIds) {
+    var found = requireProduct(spreadsheet, productId);
+    if (found.status === 'active') return found;
+    if (allowedInactiveIds && allowedInactiveIds[found.id]) return found;
+    throw appError('VALIDATION_ERROR', found.name + ' is inactive and cannot be purchased.');
+  }
+
   function resolveReceiving(spreadsheet, receivingId) {
     var id = text(receivingId).trim();
     if (!id) return null;
@@ -340,6 +356,10 @@ function createPurchaseService(deps) {
         items: lines
       });
     }
+    var allowedInactive = receivingProductIds(receiving);
+    lines.forEach(function (line) {
+      requirePurchasableProduct(spreadsheet, line.productId, allowedInactive);
+    });
     var docs = repository.readPurchases(spreadsheet);
     var id = clientId(payload.clientId || payload.id);
     docs.forEach(function (row) {

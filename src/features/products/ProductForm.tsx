@@ -248,11 +248,8 @@ export function ProductForm({
       <Field label="Sellable" hint={form.sellable ? 'Can be sold in POS, invoice and quotation.' : 'Hidden from normal sales.'}>
         <Toggle checked={form.sellable} onChange={(value) => setForm({ ...form, sellable: value })} label={form.sellable ? 'ON' : 'OFF'} />
       </Field>
-      <Field label="Status">
-        <Select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as ProductStatus })}>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
-        </Select>
+      <Field label="Status" hint="Use Deactivate or Activate on the Products list. Status is not changed from this form.">
+        <Input value={form.status === 'inactive' ? 'Inactive' : 'Active'} readOnly />
       </Field>
       <div className="space-y-2 sm:col-span-2">
         <div className="flex items-center justify-between gap-2">

@@ -118,6 +118,7 @@ export function NewProductionOrderPage() {
   const api = useApi()
   const navigate = useNavigate()
   const fgIds = [...new Set(state.boms.filter((b) => b.status === 'active').map((b) => b.productId))]
+    .filter((id) => state.products.find((product) => product.id === id)?.status === 'active')
   const [productId, setProductId] = useState(fgIds[0] ?? '')
   const boms = state.boms.filter((b) => b.productId === productId && b.status === 'active')
   const [bomId, setBomId] = useState(boms[0]?.id ?? '')

@@ -112,7 +112,11 @@ export function BomModal({ open, onClose, bom }: { open: boolean; onClose: () =>
   const fg = finishedProductIds(state)
   const defaultProduct = bom?.productId ?? fg[0] ?? state.products[0]?.id ?? ''
   const materials = rawMaterialIds(state)
-  const materialOptions = state.products.filter((p) => p.status === 'active' && (materials.includes(p.id) || p.id !== defaultProduct))
+  const selectedMaterialIds = new Set((bom?.items ?? []).map((item) => item.productId))
+  const materialOptions = state.products.filter((p) => (
+    (p.status === 'active' || selectedMaterialIds.has(p.id))
+    && (materials.includes(p.id) || p.id !== defaultProduct || selectedMaterialIds.has(p.id))
+  ))
 
   const [form, setForm] = useState<BomInput>(() => ({
     name: bom?.name ?? '',
@@ -190,8 +194,8 @@ export function BomModal({ open, onClose, bom }: { open: boolean; onClose: () =>
                 })
               }}
             >
-              {state.products.filter((item) => item.status === 'active').map((item) => (
-                <option key={item.id} value={item.id}>{item.name} ({item.sku})</option>
+              {state.products.filter((item) => item.status === 'active' || item.id === form.productId).map((item) => (
+                <option key={item.id} value={item.id}>{item.name} ({item.sku}){item.status === 'inactive' ? ' (Inactive)' : ''}</option>
               ))}
             </Select>
           </Field>
@@ -218,8 +222,9 @@ export function BomModal({ open, onClose, bom }: { open: boolean; onClose: () =>
               size="sm"
               variant="secondary"
               onClick={() => {
-                const next = state.products.find((item) => item.id !== form.productId)
-                setForm({ ...form, items: [...form.items, emptyLine(next?.id ?? '', next?.unit)] })
+                const next = materialOptions.find((item) => item.status === 'active' && item.id !== form.productId)
+                if (!next) return
+                setForm({ ...form, items: [...form.items, emptyLine(next.id, next.unit)] })
               }}
             >
               <Plus size={14} /> Add component
@@ -248,8 +253,10 @@ export function BomModal({ open, onClose, bom }: { open: boolean; onClose: () =>
                     })
                   }}
                 >
-                  {state.products.filter((item) => item.id !== form.productId).map((item) => (
-                    <option key={item.id} value={item.id}>{item.name} ({item.sku})</option>
+                  {state.products.filter((item) => (
+                    item.id !== form.productId && (item.status === 'active' || item.id === line.productId)
+                  )).map((item) => (
+                    <option key={item.id} value={item.id}>{item.name} ({item.sku}){item.status === 'inactive' ? ' (Inactive)' : ''}</option>
                   ))}
                 </Select>
                 <Input className="lg:col-span-2" type="number" min={0} step="0.01" value={line.qty} onChange={(e) => setForm({ ...form, items: form.items.map((item, i) => i === index ? { ...item, qty: Number(e.target.value) } : item) })} />

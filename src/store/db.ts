@@ -154,6 +154,7 @@ import {
   defaultPermissionsForLegacy,
   displayRoleName,
   emptyPermissions,
+  fillMissingPermissionDefaults,
   hasPermission,
   isOwnerRole,
   isOwnerUser,
@@ -353,16 +354,10 @@ function hydrateData(data: AppData): AppData {
   const seedOccupancy = seedWarehouseOccupancy('2026-09-08T16:15:00+08:00', 'Admin')
   const boms = hydrateBoms(data.boms)
   const roles = data.roles ?? seed.roles
-  const roleMatrix = Object.fromEntries(
-    roles.map((role) => {
-      const raw = data.settings?.roleMatrix?.[role.id] ?? {}
-      const normalized = normalizePermissions(raw)
-      const defaults = defaultPermissionsForLegacy(role.legacyRole)
-      for (const key of [...WAREHOUSE_MAP_KEYS, ...AGENT_PERMISSION_KEYS, ...TASK_PERMISSION_KEYS, ...RECEIVING_PERMISSION_KEYS, ...OPENING_BALANCE_PERMISSION_KEYS, ...SALES_RETURN_PERMISSION_KEYS, ...CUSTOMER_PRICING_PERMISSION_KEYS, ...MANUFACTURING_PLAN_PERMISSION_KEYS, ...INVENTORY_USAGE_PERMISSION_KEYS, ...HALAL_PERMISSION_KEYS, ...PRODUCT_PERMISSION_KEYS]) {
-        if (raw[key] === undefined) normalized[key] = defaults[key]
-      }
-      return [role.id, normalized]
-    }),
+  const roleMatrix = fillMissingPermissionDefaults(
+    roles,
+    data.settings?.roleMatrix,
+    [...WAREHOUSE_MAP_KEYS, ...AGENT_PERMISSION_KEYS, ...TASK_PERMISSION_KEYS, ...RECEIVING_PERMISSION_KEYS, ...OPENING_BALANCE_PERMISSION_KEYS, ...SALES_RETURN_PERMISSION_KEYS, ...CUSTOMER_PRICING_PERMISSION_KEYS, ...MANUFACTURING_PLAN_PERMISSION_KEYS, ...INVENTORY_USAGE_PERMISSION_KEYS, ...HALAL_PERMISSION_KEYS, ...PRODUCT_PERMISSION_KEYS],
   )
   const migrated = migrateFinishedGoodsStorage(
     {
@@ -496,6 +491,16 @@ function setData(patch: Partial<AppData>) {
 
 function applyHydratedSlice(gen: number, patch: Partial<AppData>) {
   if (identityApiUrl() && gen !== workspaceGeneration()) return
+  if (patch.settings) {
+    const roles = patch.roles ?? state.roles
+    patch = {
+      ...patch,
+      settings: {
+        ...patch.settings,
+        roleMatrix: fillMissingPermissionDefaults(roles, patch.settings.roleMatrix, PRODUCT_PERMISSION_KEYS),
+      },
+    }
+  }
   setData(patch)
 }
 
@@ -2675,17 +2680,22 @@ export const db = {
     return true
   },
 
-  setProductStatus(id: string, status: ProductStatus) {
+  async setProductStatus(id: string, status: ProductStatus) {
+    if (!hasPermission(state, 'products.deactivate')) {
+      toast('Permission denied', 'You cannot change product status.', 'danger')
+      return false
+    }
+    const current = state.products.find((product) => product.id === id)
+    if (!current) return false
+    if (current.status === status) return true
     if (identityApiUrl()) {
-      const current = state.products.find((product) => product.id === id)
-      if (!current) return
-      queueProductWrite('products.setStatus', { id, status })
-      return
+      return queueProductWrite('products.setStatus', { id, status })
     }
     setData({
       products: state.products.map((product) => (product.id === id ? { ...product, status } : product)),
     })
     toast(status === 'inactive' ? 'Product deactivated' : 'Product activated')
+    return true
   },
 
   applyProductImageFileId(productId: string, imageFileId: string | undefined) {
@@ -4583,6 +4593,18 @@ export const db = {
         return null
       }
     }
+    const allowedInactive = new Set((linkedReceiving?.items ?? []).map((item) => item.productId))
+    for (const item of items) {
+      const product = productById(item.productId)
+      if (!product) {
+        toast('Choose a valid product', undefined, 'warning')
+        return null
+      }
+      if (product.status !== 'active' && !allowedInactive.has(product.id)) {
+        toast(`${product.name} is inactive and cannot be purchased.`, undefined, 'warning')
+        return null
+      }
+    }
     const subtotal = round2(items.reduce((sum, item) => sum + item.total, 0))
     const discount = input.discount ?? 0
     const tax = input.tax ?? 0
@@ -6149,6 +6171,16 @@ export const db = {
       toast('Add components', 'A BOM needs a finished product and at least one material.', 'warning')
       return null
     }
+    const output = productById(input.productId)
+    if (output && output.status !== 'active') {
+      toast('This product is inactive.', output.name, 'warning')
+      return null
+    }
+    const inactiveMaterial = input.items.find((item) => productById(item.productId)?.status !== 'active')
+    if (inactiveMaterial) {
+      toast('This product is inactive.', productById(inactiveMaterial.productId)?.name, 'warning')
+      return null
+    }
     if (identityApiUrl()) {
       if (!beginBomPost()) return null
       queueBomWrite('boms.create', { ...input, idempotencyKey: crypto.randomUUID() })
@@ -6404,6 +6436,10 @@ export const db = {
     const product = productById(input.productId)
     if (!bom || !product) {
       toast('Select product and BOM', undefined, 'warning')
+      return null
+    }
+    if (product.status !== 'active') {
+      toast('This product is inactive.', product.name, 'warning')
       return null
     }
     if (input.plannedQty <= 0) {

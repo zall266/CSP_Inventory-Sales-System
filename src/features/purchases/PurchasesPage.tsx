@@ -112,9 +112,15 @@ export function NewPurchasePage() {
   const subtotal = round2(lines.reduce((s, l) => s + l.qty * l.price - l.discount, 0))
   const total = round2(subtotal - discount + tax + shipping)
 
+  const purchaseProducts = state.products.filter((product) => {
+    if (product.status === 'active') return true
+    return lines.some((line) => line.productId === product.id)
+  })
+
   const addLine = () => {
-    const p = state.products[0]
-    setLines([...lines, { productId: p.id, qty: 1, price: p.costPrice, discount: 0, batchNo: '', expiry: '' }])
+    const p = state.products.find((product) => product.status === 'active') ?? purchaseProducts[0]
+    if (!p) return
+    setLines([...lines, { productId: p.id, qty: 1, price: p.purchaseCost ?? p.costPrice, discount: 0, batchNo: '', expiry: '' }])
   }
 
   const submit = (receive: boolean) => {
@@ -177,7 +183,11 @@ export function NewPurchasePage() {
                     setLines(lines.map((l, i) => i === index ? { ...l, productId: e.target.value, price: next?.purchaseCost ?? next?.costPrice ?? l.price } : l))
                   }}
                 >
-                  {state.products.map((prod) => <option key={prod.id} value={prod.id}>{prod.name}</option>)}
+                  {purchaseProducts.map((prod) => (
+                    <option key={prod.id} value={prod.id}>
+                      {prod.name}{prod.status === 'inactive' ? ' (Inactive)' : ''}
+                    </option>
+                  ))}
                 </Select>
                 <Input placeholder="Batch" value={line.batchNo} onChange={(e) => setLines(lines.map((l, i) => i === index ? { ...l, batchNo: e.target.value } : l))} />
                 <Input type="date" value={line.expiry} onChange={(e) => setLines(lines.map((l, i) => i === index ? { ...l, expiry: e.target.value } : l))} />

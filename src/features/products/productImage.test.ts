@@ -63,6 +63,12 @@ test('authorized product editors see Upload Image; cashiers do not', () => {
   assert.equal(defaultPermissionsForLegacy('staff')['products.edit'], true)
   assert.equal(defaultPermissionsForLegacy('cashier')['products.edit'], false)
   assert.equal(defaultPermissionsForLegacy('warehouse')['products.edit'], true)
+  assert.equal(defaultPermissionsForLegacy('owner')['products.deactivate'], true)
+  assert.equal(defaultPermissionsForLegacy('admin')['products.deactivate'], true)
+  assert.equal(defaultPermissionsForLegacy('manager')['products.deactivate'], true)
+  assert.equal(defaultPermissionsForLegacy('staff')['products.deactivate'], false)
+  assert.equal(defaultPermissionsForLegacy('cashier')['products.deactivate'], false)
+  assert.equal(defaultPermissionsForLegacy('warehouse')['products.deactivate'], true)
 })
 
 test('valid image files can be selected and parsed before upload', async () => {

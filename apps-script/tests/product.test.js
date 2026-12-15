@@ -264,7 +264,9 @@ test('product update, status, sales components, and sku lock persist', () => {
     actorUserId: 'u-mei', id: 'prd-sugar', salesComponents: [{ productId: 'prd-sugar', qty: 1 }],
   })
   assert.equal(self.error.message, 'A product cannot include itself as a sales component.')
-  assert.equal(call(backend, 'products.setStatus', { actorUserId: 'u-mei', id: 'prd-cup', status: 'inactive' }).ok, true)
+  const staffStatus = call(backend, 'products.setStatus', { actorUserId: 'u-mei', id: 'prd-cup', status: 'inactive' })
+  assert.equal(staffStatus.error.code, 'FORBIDDEN')
+  assert.equal(call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-cup', status: 'inactive' }).ok, true)
   const inactiveComponent = call(backend, 'products.update', {
     actorUserId: 'u-mei', id: 'prd-sugar', salesComponents: [{ productId: 'prd-cup', qty: 1 }],
   })
@@ -289,8 +291,15 @@ test('product update, status, sales components, and sku lock persist', () => {
   assert.equal(byId(activated.data, 'prd-cup').status, 'active')
   const missing = call(backend, 'products.update', { actorUserId: 'u-mei', id: 'prd-missing', name: 'Nope' })
   assert.equal(missing.error.code, 'NOT_FOUND')
-  const badStatus = call(backend, 'products.setStatus', { actorUserId: 'u-mei', id: 'prd-cup', status: 'archived' })
+  const badStatus = call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-cup', status: 'archived' })
   assert.equal(badStatus.error.message, 'Product status is not valid.')
+  const again = call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-cup', status: 'active' })
+  assert.equal(again.ok, true)
+  const beforeAudit = auditActions(backend).filter((action) => action === 'products.setStatus').length
+  const noop = call(backend, 'products.setStatus', { actorUserId: 'u-aina', id: 'prd-cup', status: 'active' })
+  assert.equal(noop.ok, true)
+  assert.equal(byId(noop.data, 'prd-cup').status, 'active')
+  assert.equal(auditActions(backend).filter((action) => action === 'products.setStatus').length, beforeAudit)
   assert.equal(call(backend, 'products.get', { id: 'prd-cup' }).data.product.status, 'active')
 })
 

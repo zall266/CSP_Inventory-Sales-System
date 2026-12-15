@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Plus } from 'lucide-react'
-import { Button, Card, FilterRow, Input, Modal, PageHeader, Select, StatusBadge } from '@/components/ui'
+import { Button, Card, ConfirmDialog, FilterRow, Input, Modal, PageHeader, Select, StatusBadge } from '@/components/ui'
 import { ProductMark } from '@/components/ProductMark'
 import { ProductImageThumb } from '@/features/products/ProductImageThumb'
 import { ProductForm } from '@/features/products/ProductForm'
 import { baseUnitCost, formatUnit, productHasBom } from '@/features/products/masterData'
+import { hasPermission } from '@/features/settings/permissions'
 import { useApi, useLookups, useStore } from '@/store/hooks'
 import { formatMoney, formatQty } from '@/utils/format'
 import type { Product } from '@/types'
@@ -16,6 +17,10 @@ export function ProductsPage() {
   const [query, setQuery] = useState('')
   const [categoryId, setCategoryId] = useState('all')
   const [status, setStatus] = useState('all')
+  const [statusTarget, setStatusTarget] = useState<Product | null>(null)
+  const [statusBusy, setStatusBusy] = useState(false)
+  const canChangeStatus = hasPermission(state, 'products.deactivate')
+  const deactivating = statusTarget?.status === 'active'
 
   const rows = useMemo(() => {
     return state.products.filter((p) => {
@@ -79,16 +84,24 @@ export function ProductsPage() {
                   <td className="tabular">{formatQty(api.getProductQty(p.id))} {p.unit}</td>
                   <td><StatusBadge status={api.getProductStockStatus(p.id) === 'out_of_stock' && p.status === 'active' ? api.getProductStockStatus(p.id) : p.status} /></td>
                   <td>
-                    <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="text-xs font-medium text-indigo-600" onClick={() => api.openDrawer({ type: 'product', id: p.id })}>View</button>
-                      <button type="button" className="text-xs font-medium text-slate-500" onClick={() => api.openDrawer({ type: 'product', id: p.id })}>Edit</button>
-                      <button
-                        type="button"
-                        className="text-xs font-medium text-rose-600"
-                        onClick={() => api.setProductStatus(p.id, p.status === 'active' ? 'inactive' : 'active')}
-                      >
-                        {p.status === 'active' ? 'Deactivate' : 'Activate'}
-                      </button>
+                    <div className="flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
+                      <Button type="button" size="sm" variant="secondary" onClick={() => api.openDrawer({ type: 'product', id: p.id, mode: 'view' })}>
+                        View
+                      </Button>
+                      <Button type="button" size="sm" variant="secondary" onClick={() => api.openDrawer({ type: 'product', id: p.id, mode: 'edit' })}>
+                        Edit
+                      </Button>
+                      {canChangeStatus && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={p.status === 'active' ? 'danger' : 'secondary'}
+                          disabled={statusBusy}
+                          onClick={() => setStatusTarget(p)}
+                        >
+                          {p.status === 'active' ? 'Deactivate' : 'Activate'}
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -97,6 +110,36 @@ export function ProductsPage() {
           </table>
         </div>
       </Card>
+      <ConfirmDialog
+        open={Boolean(statusTarget)}
+        title={deactivating ? 'Deactivate Product?' : 'Activate Product?'}
+        message={
+          deactivating
+            ? 'This product will no longer be available for new operational transactions. Existing stock and historical records will be preserved.'
+            : 'This product will be available again for new operational transactions.'
+        }
+        confirmLabel={
+          statusBusy
+            ? (deactivating ? 'Deactivating...' : 'Activating...')
+            : (deactivating ? 'Confirm Deactivation' : 'Confirm Activation')
+        }
+        confirmDisabled={statusBusy}
+        tone={deactivating ? 'danger' : 'primary'}
+        onClose={() => {
+          if (statusBusy) return
+          setStatusTarget(null)
+        }}
+        onConfirm={() => {
+          if (!statusTarget || statusBusy) return
+          const next = statusTarget.status === 'active' ? 'inactive' : 'active'
+          setStatusBusy(true)
+          void Promise.resolve(api.setProductStatus(statusTarget.id, next)).then((ok) => {
+            if (ok !== false) setStatusTarget(null)
+          }).finally(() => {
+            setStatusBusy(false)
+          })
+        }}
+      />
     </div>
   )
 }
