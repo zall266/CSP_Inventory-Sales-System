@@ -1,6 +1,6 @@
 import { identityApiUrl, postIdentityAction, type IdentitySlice } from '@/api/identityApi'
 import { createSeedData } from '@/data/seed'
-import { canBootstrapFromRead, enqueueHydrate, hydrateRead, reportLoadError } from '@/store/hydrateQueue'
+import { canBootstrapFromRead, enqueueHydrate, hydrateRead, reportLoadError, waitForInFlightDashboardGet } from '@/store/hydrateQueue'
 import type { Settings } from '@/types'
 
 type SyncOptions = {
@@ -35,6 +35,15 @@ function applyServerSlice(slice: IdentitySlice) {
   options.apply(pendingSettings ? { ...slice, settings: options.settings() } : slice)
 }
 
+async function loadIdentitySlice(phase?: 'paint') {
+  const loaded = await hydrateRead(
+    postIdentityAction,
+    'identity.get',
+    phase === 'paint' ? { phase: 'paint' } : {},
+  )
+  return loaded
+}
+
 export function startIdentityHydration(next: SyncOptions) {
   if (!identityApiUrl()) return
   options = next
@@ -42,7 +51,7 @@ export function startIdentityHydration(next: SyncOptions) {
   void enqueueHydrate(async () => {
     let ok = false
     try {
-      const loaded = await hydrateRead(postIdentityAction, 'identity.get', {})
+      const loaded = await loadIdentitySlice('paint')
       if (epoch !== seen) return
       if (!canBootstrapFromRead(loaded)) {
         if (!loaded.ok) reportLoadError(next, loaded.error?.message || 'Could not load identity from the server.')
@@ -75,6 +84,27 @@ export function startIdentityHydration(next: SyncOptions) {
       reportLoadError(next, 'Could not load identity from the server.')
     } finally {
       if (epoch === seen) next.onSettled?.(ok)
+    }
+  })
+}
+
+export function startIdentityFullHydration() {
+  if (!identityApiUrl() || !options) return
+  const next = options
+  const seen = epoch
+  void enqueueHydrate(async () => {
+    try {
+      await waitForInFlightDashboardGet()
+      const loaded = await loadIdentitySlice()
+      if (epoch !== seen) return
+      if (!canBootstrapFromRead(loaded)) {
+        if (!loaded.ok) reportLoadError(next, loaded.error?.message || 'Could not load identity from the server.')
+        return
+      }
+      const slice = sliceFrom(loaded.data as Parameters<typeof sliceFrom>[0])
+      if (slice) applyServerSlice(slice)
+    } catch {
+      reportLoadError(next, 'Could not load identity from the server.')
     }
   })
 }

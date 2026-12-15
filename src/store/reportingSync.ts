@@ -4,6 +4,7 @@ import { currentUser } from '@/features/manufacturing/sessionPlan'
 import type { AppState } from '@/types'
 import { PROTOTYPE_TODAY, systemDateKey } from '@/utils/format'
 import type { ReportingQueryState, ReportingStatus } from '@/store/reportingOverlay'
+import { trackDashboardGet } from '@/store/hydrateQueue'
 
 export function reportingRangePayload(state: AppState) {
   return {
@@ -41,7 +42,9 @@ export function useReportingQuery<T>(
     const body = JSON.parse(serialized) as Record<string, unknown>
     void (async () => {
       try {
-        const result = await postIdentityAction(action, body)
+        const request = postIdentityAction(action, body)
+        if (action === 'dashboard.get') trackDashboardGet(request)
+        const result = await request
         if (cancelled) return
         if (!result.ok) {
           const forbidden = result.error?.code === 'FORBIDDEN'

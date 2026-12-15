@@ -747,6 +747,127 @@ test('session-only actions still reject invalid, revoked, and inactive sessions'
   assert.equal(inactive.error.code, 'UNAUTHORIZED')
 })
 
+test('identity.get paint is a session-built minimum snapshot and full get restores deferred fields', () => {
+  const lockEvents = []
+  const backend = ready({ lockEvents })
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const uploaded = call(backend, 'settings.update', { patch: { logoUrl: png } }, { asUser: 'u-owner' })
+  assert.equal(uploaded.ok, true, uploaded.error && uploaded.error.message)
+  const created = call(backend, 'users.create', {
+    name: 'Audit User', email: 'audit-user@coolslurppy.my', roleId: 'role-staff', departmentId: 'dept-sales',
+  }, { asUser: 'u-owner' })
+  assert.equal(created.ok, true, created.error && created.error.message)
+
+  const fileIds = []
+  const originalFile = backend.drive.getFileById.bind(backend.drive)
+  backend.drive.getFileById = (id) => {
+    fileIds.push(id)
+    return originalFile(id)
+  }
+  function withSheets(run) {
+    const names = []
+    const original = backend.spreadsheet.getSheetByName.bind(backend.spreadsheet)
+    backend.spreadsheet.getSheetByName = (name) => {
+      names.push(name)
+      return original(name)
+    }
+    try {
+      return { names, result: run() }
+    } finally {
+      backend.spreadsheet.getSheetByName = original
+    }
+  }
+
+  function assertPaint(asUser, expectedUserId, expectedRoleId) {
+    fileIds.length = 0
+    lockEvents.length = 0
+    const painted = withSheets(() => call(backend, 'identity.get', {
+      phase: 'paint',
+      actorUserId: 'u-owner',
+      role: 'owner',
+      isOwner: true,
+      permissions: ['users.view'],
+    }, { asUser }))
+    const result = painted.result
+    assert.equal(result.ok, true, result.error && result.error.message)
+    assert.equal(result.data.users.length, 1)
+    assert.equal(result.data.users[0].id, expectedUserId)
+    assert.equal(result.data.roles.length, 1)
+    assert.equal(result.data.roles[0].id, expectedRoleId)
+    assert.equal(result.data.departments.length, 0)
+    assert.equal(result.data.userAuditLogs.length, 0)
+    assert.equal(result.data.settings.logoUrl, '')
+    assert.equal(result.data.settings.bankName, '')
+    assert.equal(result.data.settings.bankAccount, '')
+    assert.equal(result.data.settings.businessName, '')
+    assert.ok(result.data.settings.roleMatrix[expectedRoleId])
+    if (expectedRoleId !== 'role-staff') {
+      assert.equal(result.data.settings.roleMatrix['role-staff'], undefined)
+    }
+    assert.equal(result.data.identityScope, undefined)
+    assert.equal(result.error, null)
+    assert.equal(painted.names.includes('Users'), true)
+    assert.equal(painted.names.includes('Roles'), true)
+    assert.equal(painted.names.includes('RolePermissions'), true)
+    assert.equal(painted.names.includes('Settings'), false)
+    assert.equal(painted.names.includes('Departments'), false)
+    assert.equal(painted.names.includes('UserAuditLogs'), false)
+    assert.deepEqual(fileIds, [])
+    const acquired = lockEvents.filter((event) => event === 'acquired').length
+    assert.equal(acquired >= 1, true)
+    assert.equal(acquired <= 2, true)
+    assert.equal(lockEvents.includes('nested-rejected'), false)
+    return result
+  }
+
+  const ownerPaint = assertPaint('u-owner', 'u-owner', 'role-owner')
+  assert.equal(ownerPaint.data.roles[0].protected, true)
+  assertPaint('u-admin', 'u-admin', 'role-admin')
+  assertPaint('u-supervisor', 'u-supervisor', 'role-supervisor')
+  const staffPaint = assertPaint('u-staff', 'u-staff', 'role-staff')
+  assert.equal(staffPaint.data.settings.roleMatrix['role-staff']['dashboard.view'], true)
+
+  fileIds.length = 0
+  lockEvents.length = 0
+  const full = withSheets(() => call(backend, 'identity.get', {}, { asUser: 'u-owner' }))
+  assert.equal(full.result.ok, true, full.result.error && full.result.error.message)
+  assert.ok(full.result.data.users.some((user) => user.id === 'u-staff'))
+  assert.ok(full.result.data.users.some((user) => user.id === 'u-owner'))
+  assert.ok(full.result.data.departments.some((dept) => dept.id === 'dept-management'))
+  assert.ok(full.result.data.userAuditLogs.length >= 1)
+  assert.equal(Boolean(full.result.data.settings.logoUrl), true)
+  assert.equal(full.result.data.settings.businessName, 'Cool Slurppy')
+  assert.equal(full.result.data.settings.bankAccount, '1234567890')
+  assert.ok(full.result.data.settings.roleMatrix['role-staff'])
+  assert.ok(full.result.data.settings.roleMatrix['role-admin'])
+  assert.equal(full.result.data.identityScope, undefined)
+  assert.equal(full.names.includes('Settings'), true)
+  assert.equal(full.names.includes('Departments'), true)
+  assert.equal(full.names.includes('UserAuditLogs'), true)
+  assert.equal(fileIds.length >= 1, true, 'identity.get {} still reads the company logo')
+  const fullAcquired = lockEvents.filter((event) => event === 'acquired').length
+  assert.equal(fullAcquired >= 1, true)
+  assert.equal(fullAcquired <= 2, true)
+  assert.equal(lockEvents.includes('nested-rejected'), false)
+
+  grantOnly(backend, 'role-staff', [])
+  const revokedPaint = call(backend, 'identity.get', { phase: 'paint' }, { asUser: 'u-staff' })
+  assert.equal(revokedPaint.ok, true, revokedPaint.error && revokedPaint.error.message)
+  assert.equal(revokedPaint.data.settings.roleMatrix['role-staff']['dashboard.view'], false)
+  assert.equal(call(backend, 'dashboard.get', {}, { asUser: 'u-staff' }).error.code, 'FORBIDDEN')
+  assert.equal(call(backend, 'identity.bootstrap', identityPayload(), { asUser: 'u-staff' }).error.code, 'FORBIDDEN')
+  assert.equal(call(backend, 'users.approve', { id: 'u-staff' }, { asUser: 'u-admin' }).error.code, 'FORBIDDEN')
+
+  const inactive = call(backend, 'identity.get', { phase: 'paint' }, { asUser: 'u-inactive' })
+  assert.equal(inactive.error.code, 'UNAUTHORIZED')
+  const anonymous = call(backend, 'identity.get', { phase: 'paint' }, { anonymous: true })
+  assert.equal(anonymous.error.code, 'UNAUTHORIZED')
+  const revokedSession = backend.sessionFor('u-staff')
+  backend.authStore.revokeUserSessions('u-staff', 'owner_revoked')
+  const revoked = call(backend, 'identity.get', { phase: 'paint' }, { sessionToken: revokedSession })
+  assert.equal(revoked.error.code, 'UNAUTHORIZED')
+})
+
 test('login holds one script lock across throttle check and failure recording', () => {
   const lockEvents = []
   const backend = ready({ lockEvents })

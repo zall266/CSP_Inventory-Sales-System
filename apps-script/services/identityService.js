@@ -73,6 +73,48 @@ function createIdentityService(deps) {
     return null;
   }
 
+  function findRole(snapshot, id) {
+    var needle = text(id);
+    if (!needle || !snapshot || !snapshot.roles) return null;
+    for (var i = 0; i < snapshot.roles.length; i += 1) {
+      if (snapshot.roles[i].id === needle) return snapshot.roles[i];
+    }
+    return null;
+  }
+
+  function isPaintPhase(payload) {
+    return Boolean(payload && payload.phase === 'paint');
+  }
+
+  function restrictPaintSnapshot(snapshot, actorUserId) {
+    var actor = requireActor(snapshot, actorUserId, 'You cannot view identity.');
+    var role = findRole(snapshot, actor.roleId);
+    var matrix = {};
+    if (actor.roleId && snapshot.settings && snapshot.settings.roleMatrix && snapshot.settings.roleMatrix[actor.roleId]) {
+      matrix[actor.roleId] = snapshot.settings.roleMatrix[actor.roleId];
+    }
+    var settings = snapshot.settings ? JSON.parse(JSON.stringify(snapshot.settings)) : {
+      logoUrl: '',
+      bankName: '',
+      bankAccount: '',
+      costingMethod: 'average',
+      enabledPaymentMethods: [],
+      roleMatrix: {}
+    };
+    settings.logoUrl = '';
+    settings.bankName = '';
+    settings.bankAccount = '';
+    settings.roleMatrix = matrix;
+    return {
+      empty: false,
+      users: [actor],
+      roles: role ? [role] : [],
+      departments: [],
+      settings: settings,
+      userAuditLogs: []
+    };
+  }
+
   function findDepartment(snapshot, id) {
     for (var i = 0; i < snapshot.departments.length; i += 1) {
       if (snapshot.departments[i].id === id) return snapshot.departments[i];
@@ -818,11 +860,20 @@ function createIdentityService(deps) {
     var requestId = request.requestId ? String(request.requestId) : '';
     return locked(function (spreadsheet) {
       if (action === 'identity.get') {
-        // Session-only principals are Users-only. The response still needs the
-        // full identity snapshot, including settings and the company logo.
-        var identitySnapshot = isFullIdentitySnapshot(request.principal && request.principal.snapshot)
-          ? request.principal.snapshot
-          : load(spreadsheet);
+        var identitySnapshot;
+        if (isPaintPhase(payload)) {
+          // AuthGate first paint: session user + role + own matrix. No Drive logo.
+          identitySnapshot = repository.loadPaint(spreadsheet);
+          if (identityIsInitialized(identitySnapshot)) {
+            identitySnapshot = restrictPaintSnapshot(identitySnapshot, payload.actorUserId);
+          }
+        } else if (isFullIdentitySnapshot(request.principal && request.principal.snapshot)) {
+          identitySnapshot = request.principal.snapshot;
+        } else {
+          // Session-only principals are Users-only. The full response still
+          // needs settings, departments, audits, and the company logo.
+          identitySnapshot = load(spreadsheet);
+        }
         return okEnvelope(presentDispatchSnapshot(identitySnapshot, payload.actorUserId));
       }
       if (action === 'settings.get') {
